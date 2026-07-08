@@ -69,6 +69,8 @@ def check_ssl_certificate(hostname, port=443):
          # Failed verification (self-signed, expired, etc.)
          result['error'] = f"Chứng chỉ không hợp lệ: {e.verify_message}"
          result['vulnerabilities'].append("Không thể xác minh chứng chỉ (Self-signed hoặc lỗi chuỗi tín nhiệm)")
+    except ssl.SSLEOFError:
+        result['error'] = "Server đóng kết nối SSL đột ngột (Thường do chặn quét chặn hoặc SSL hỏng)."
     except Exception as e:
         result['error'] = f"Không trích xuất được SSL (Hoặc Port {port} đóng): {str(e)}"
         

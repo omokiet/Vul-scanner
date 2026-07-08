@@ -19,44 +19,64 @@ main_logger = logging.getLogger("MainUI")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # Config giao diện cơ bản (Must be first Streamlit command)
-st.set_page_config(page_title="Hệ thống Quét Lỗ Hổng Cơ Bản", page_icon="🛡️", layout="wide")
+st.set_page_config(page_title="Hệ thống Quét Lỗ Hổng Cơ Bản", layout="wide")
 
-st.title("🛡️ Công Cụ Phân Tích Lỗ Hổng (Vulnerability Scanner)")
-st.markdown("⚠️ Công cụ phục vụ đánh giá an toàn thông tin chuyên dụng. **Tuyệt đối không sử dụng trên hệ thống trái phép.**")
+st.title("Công Cụ Phân Tích Lỗ Hổng (Vulnerability Scanner)")
+st.markdown("Công cụ phục vụ đánh giá an toàn thông tin chuyên dụng. **Tuyệt đối không sử dụng trên hệ thống trái phép.**")
 
 # ============= SIDEBAR ==============
-st.sidebar.header("🎯 Mục Tiêu (Target)")
+st.sidebar.header("Mục Tiêu (Target)")
 target = st.sidebar.text_input("Nhập Domain hoặc IP:", value="scanme.nmap.org")
 
 st.sidebar.markdown("---")
-st.sidebar.header("⚙️ Cấu Hình Scan")
-enable_port_scan = st.sidebar.checkbox("🔌 Bật Quét Cổng (Port Scan)", value=True)
+st.sidebar.header("Cấu Hình Scan")
+enable_port_scan = st.sidebar.checkbox("Bật Quét Cổng (Port Scan)", value=True)
 port_range = st.sidebar.text_input("Gõ danh sách Port:", value="21, 22, 23, 80, 443, 3306, 8080", help="Các port cách nhau bởi dấu phẩy")
 
-enable_header_scan = st.sidebar.checkbox("🌐 Kiểm tra HTTP Security Headers", value=True)
-enable_ssl_scan = st.sidebar.checkbox("🔒 Kiểm tra Chứng Chỉ SSL/TLS", value=True)
-enable_dir_scan = st.sidebar.checkbox("📂 Dò Thư Mục Web (Dir Fuzzing)", value=False)
-enable_subdomain_scan = st.sidebar.checkbox("🔍 Dò Tên Miền Phụ (Subdomains)", value=False)
+enable_header_scan = st.sidebar.checkbox("Kiểm tra HTTP Security Headers", value=True)
+enable_ssl_scan = st.sidebar.checkbox("Kiểm tra Chứng Chỉ SSL/TLS", value=True)
+enable_dir_scan = st.sidebar.checkbox("Dò Thư Mục Web (Dir Fuzzing)", value=False)
+enable_subdomain_scan = st.sidebar.checkbox("Dò Tên Miền Phụ (Subdomains)", value=False)
 
-start_scan = st.sidebar.button("🚀 BẮT ĐẦU PHÂN TÍCH", type="primary", use_container_width=True)
+start_scan = st.sidebar.button("BẮT ĐẦU PHÂN TÍCH", type="primary", use_container_width=True)
 
 
 # ============= MAIN APP AREA ==============
 if start_scan:
     if not target.strip():
-        st.error("❌ Vui lòng nhập mục tiêu hợp lệ!")
+        st.error("Vui lòng nhập mục tiêu hợp lệ!")
     else:
+        try:
+            import socket, ipaddress
+            from urllib.parse import urlparse
+            clean_target = target.strip()
+            if clean_target.startswith("http://") or clean_target.startswith("https://"):
+                clean_target = urlparse(clean_target).hostname
+            else:
+                clean_target = clean_target.split('/')[0]
+            ip = socket.gethostbyname(clean_target)
+            ip_obj = ipaddress.ip_address(ip)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
+                st.error("Cảnh báo SSRF: Không được quét địa chỉ IP nội bộ (Private/Loopback/Metadata).")
+                st.stop()
+        except socket.gaierror:
+            st.error(f"Không thể phân giải DNS cho mục tiêu: {target}")
+            st.stop()
+        except Exception as e:
+            st.error(f"Lỗi phân tích IP: {str(e)}")
+            st.stop()
+            
         # Biến chứa dữ liệu xuất CSV file lưu trữ
         export_logs = []
         
         # UI thông báo tiến trình
         st.info(f"Đang tiến hành truy vết và quét mục tiêu: **{target}**...")
         main_logger.info("===============================================")
-        main_logger.info(f"🚀 BẮT ĐẦU CHIẾN DỊCH VUL-SCAN: {target}")
+        main_logger.info(f"BẮT ĐẦU CHIẾN DỊCH VUL-SCAN: {target}")
         main_logger.info("===============================================")
         
         # Tabs hiển thị kết quả (Giao diện đa nhiệm)
-        tab1, tab5, tab2, tab3, tab4 = st.tabs(["🔌 Theo Dõi Port", "🔒 SSL/TLS", "🌐 Header HTTP", "📂 Khám Phá File", "🔍 Miền Phụ"])
+        tab1, tab5, tab2, tab3, tab4 = st.tabs(["Theo Dõi Port", "SSL/TLS", "Header HTTP", "Khám Phá File", "Miền Phụ"])
         
         # 1. Quét Cổng (Port Scanning)
         with tab1:
@@ -79,7 +99,7 @@ if start_scan:
                             for p in open_ports:
                                 export_logs.append({"Loại Lỗ Hổng": "Port Mở", "Giá Trị": f"Port: {p}", "Trạng thái": "MỞ"})
                                 
-                            st.markdown("### 🕵️ Banners & Tra Cứu Lỗ Hổng (CVE)")
+                            st.markdown("### Banners & Tra Cứu Lỗ Hổng (CVE)")
                             with st.spinner("Đang kết nối nhận dạng dịch vụ (Banner Grabbing)..."):
                                 from scanner.banner_scanner import analyze_banners
                                 banner_results = analyze_banners(port_results['ip'], open_ports)
@@ -90,7 +110,7 @@ if start_scan:
                                         st.write(f"- **Port {r['port']}**: `{bn}`")
                                         export_logs.append({"Loại Lỗ Hổng": "Banner/Version Dịch Vụ", "Giá Trị": bn, "Trạng thái": "THÔNG TIN"})
                                         if r['nvd_url']:
-                                            st.markdown(f"  👉 [Tra cứu mã lỗ hổng (CVE) cho `{bn}` trên NVD]({r['nvd_url']})")
+                                            st.markdown(f"  [Tra cứu mã lỗ hổng (CVE) cho `{bn}` trên NVD]({r['nvd_url']})")
                                     else:
                                         st.write(f"- **Port {r['port']}**: *(Không rò rỉ phiên bản ứng dụng)*")
                         else:
@@ -114,14 +134,14 @@ if start_scan:
                             
                         col1, col2 = st.columns(2)
                         with col1:
-                            st.markdown("### 📜 Thông Tin Cấp Phát")
+                            st.markdown("### Thông Tin Cấp Phát")
                             st.info(
                                 f"**Tên Miền Đăng Ký (Subject):**\n\n{ssl_results['subject']}\n\n"
                                 f"**Tổ Chức Cấp Chứng Chỉ (Issuer):**\n\n{ssl_results['issuer']}\n\n"
                                 f"**Thời gian Hết Hạn:**\n\n{ssl_results['expires_on']} *(Còn lại {ssl_results['days_left']} ngày)*"
                             )
                         with col2:
-                            st.markdown("### ⚠️ Đánh Giá An Toàn")
+                            st.markdown("### Đánh Giá An Toàn")
                             vulns = ssl_results.get('vulnerabilities', [])
                             if vulns:
                                 for v in vulns:
@@ -145,7 +165,7 @@ if start_scan:
                         
                         col1, col2 = st.columns(2)
                         with col1:
-                            st.markdown("### ✅ Headers An Toàn Đã Có")
+                            st.markdown("### Headers An Toàn Đã Có")
                             if header_results['present_headers']:
                                 for h in header_results['present_headers']:
                                     st.write(f"- `{h}`")
@@ -153,7 +173,7 @@ if start_scan:
                                 st.write("Không tìm thấy Header bảo mật nào!")
                         
                         with col2:
-                            st.markdown("### ❌ Cảnh Báo: Headers Bị Thiếu")
+                            st.markdown("### Cảnh Báo: Headers Bị Thiếu")
                             if header_results['missing_headers']:
                                 for h in header_results['missing_headers']:
                                     st.error(f"Lỗ hổng cấu hình: Thiếu thẻ `{h}`")
@@ -203,12 +223,12 @@ if start_scan:
 
         # Kết thúc quy trình, cung cấp file trích xuất xuất hiện khi hoàn thành
         st.markdown("---")
-        st.subheader("📥 Sao Lưu Báo Cáo Hệ Thống")
+        st.subheader("Sao Lưu Báo Cáo Hệ Thống")
         if export_logs:
             df_export = pd.DataFrame(export_logs)
             csv = df_export.to_csv(index=False).encode('utf-8')
             st.download_button(
-                label="📁 Tải file kết quả CSV",
+                label="Tải file kết quả CSV",
                 data=csv,
                 file_name='vulnerability_report.csv',
                 mime='text/csv',

@@ -50,7 +50,8 @@ def scan_ports(target, ports, max_threads=50):
     logger.info(f"Tiến hành quét {len(ports)} cổng với {max_threads} luồng...")
     
     # ThreadPoolExecutor giúp gọi hàng chục/hàng trăm socket kết nối cùng lúc cực nhanh
-    with ThreadPoolExecutor(max_workers=max_threads) as executor:
+    capped_threads = min(max_threads, 50)
+    with ThreadPoolExecutor(max_workers=capped_threads) as executor:
         futures = [executor.submit(scan_single_port, target_ip, p) for p in ports]
         
         for future in futures:

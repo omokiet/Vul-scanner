@@ -3,8 +3,20 @@ import random
 import string
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 logger = logging.getLogger("WebScanner")
+
+def get_session():
+    session = requests.Session()
+    retry = Retry(total=2, connect=2, read=2, backoff_factor=0.5)
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount('http://', adapter)
+    session.mount('https://', adapter)
+    return session
+
+session = get_session()
 
 SECURITY_HEADERS = [
     'Strict-Transport-Security',
@@ -31,8 +43,8 @@ def check_security_headers(url):
         
     logger.info(f"Bắt đầu phân tích HTTP Headers cho: {url}")
     try:
-        # Cho timeout 5s, bỏ qua chứng chỉ SSL lỗi nếu có (verify=False mặc định nên tắt để tránh lỗi kết nối môi trường test)
-        response = requests.get(url, timeout=5, verify=False)
+        # Cho timeout (3, 5)s, bỏ qua chứng chỉ SSL lỗi nếu có
+        response = session.get(url, timeout=(3, 5), verify=False)
         headers = response.headers
         
         missing_headers = []
@@ -51,8 +63,10 @@ def check_security_headers(url):
             "url": url,
             "server": headers.get("Server", "Unknown/Hidden")
         }
+    except requests.exceptions.SSLError:
+        return {"error": "Server từ chối kết nối SSL/TLS (Cấu hình chứng chỉ bị lỗi hoặc bị chặn)."}
     except requests.exceptions.RequestException as e:
-        return {"error": str(e)}
+        return {"error": f"Lỗi kết nối: {str(e)}"}
 
 
 def check_single_directory(base_url, directory, is_catch_all=False, baseline_length=0):
@@ -62,7 +76,7 @@ def check_single_directory(base_url, directory, is_catch_all=False, baseline_len
     url = f"{base_url}/{directory}"
     try:
         # Gửi Request lên thư mục. Mốc chuẩn là 200, 301, 302, 401, 403 đều được xem là có tồn tại thư mục
-        response = requests.get(url, timeout=3, allow_redirects=False, verify=False)
+        response = session.get(url, timeout=(3, 5), allow_redirects=False, verify=False)
         if response.status_code in [200, 301, 302, 401, 403]:
             # Xử lý báo cáo ảo (Soft 404 / Catch-all Router)
             if response.status_code == 200 and is_catch_all:
@@ -90,7 +104,7 @@ def enumerate_directories(target_url, max_threads=10):
     is_catch_all = False
     baseline_length = 0
     try:
-        baseline_resp = requests.get(f"{target_url}{random_path}", timeout=5, verify=False)
+        baseline_resp = session.get(f"{target_url}{random_path}", timeout=(3, 5), verify=False)
         if baseline_resp.status_code == 200:
             is_catch_all = True
             baseline_length = len(baseline_resp.text)

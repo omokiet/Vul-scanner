@@ -19,7 +19,7 @@ def enumerate_subdomains(domain):
     logger.info(f"Đang gọi API tĩnh crt.sh cho tên miền mẹ: {domain}")
     
     try:
-        response = requests.get(url, timeout=12, verify=False)
+        response = requests.get(url, timeout=30, verify=False)
         if response.status_code == 200:
             logger.info("Hoàn tất tải File dữ liệu gốc Array Json!")
             data = response.json()
@@ -37,11 +37,19 @@ def enumerate_subdomains(domain):
             
             logger.info(f"Thành công! Trích xuất {len(subdomains)} miền liên đới.")
             return {"domain": domain, "subdomains": sorted(list(subdomains))}
+        elif response.status_code == 404:
+            logger.info("crt.sh trả về 404 (Không có dữ liệu).")
+            return {"error": "Không tìm thấy dữ liệu Subdomain cho tên miền này (HTTP 404)."}
+        elif response.status_code in [502, 503, 504]:
+            logger.error(f"crt.sh server error: {response.status_code}")
+            return {"error": f"Máy chủ crt.sh đang quá tải (HTTP {response.status_code}). Vui lòng thử lại sau."}
         else:
             logger.error(f"Thất bại lấy API. Code: {response.status_code}")
             return {"error": f"API crt.sh từ chối kết nối. Mã lỗi HTTP: {response.status_code}"}
+    except requests.exceptions.Timeout:
+        return {"error": "Hệ thống crt.sh phản hồi quá chậm (Timeout 30s). Vui lòng thử lại sau."}
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": f"Lỗi truy xuất: {str(e)}"}
 
 if __name__ == "__main__":
     print(enumerate_subdomains("scanme.nmap.org"))

@@ -1,0 +1,9 @@
+streamlit
+requests
+pandas
+
+fastapi
+uvicorn[standard]
+
+dnspython
+beautifulsoup4

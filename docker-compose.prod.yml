@@ -1,0 +1,23 @@
+version: '3.8'
+services:
+  backend:
+    build: 
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vul-scanner-backend-prod
+    ports:
+      - "8000:8000"
+    restart: always
+    
+  frontend:
+    build: 
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        - VITE_API_URL=/api
+    container_name: vul-scanner-frontend-prod
+    ports:
+      - "80:80"
+    restart: always
+    depends_on:
+      - backend
