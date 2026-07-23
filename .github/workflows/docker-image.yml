@@ -80,5 +80,12 @@ jobs:
           cache-to: type=registry,ref=ghcr.io/${{ env.REPO }}:buildcache,mode=max
 
       - name: Trigger Render Deploy
-        if: github.event_name != 'pull_request' && secrets.RENDER_DEPLOY_HOOK != ''
-        run: curl -s -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+        if: github.event_name != 'pull_request'
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK" ]; then
+            curl -s -X POST "$RENDER_DEPLOY_HOOK"
+          else
+            echo "Bỏ qua deploy do không tìm thấy RENDER_DEPLOY_HOOK secret."
+          fi
