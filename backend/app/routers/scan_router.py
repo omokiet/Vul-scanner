@@ -1,4 +1,5 @@
 import httpx
+import asyncio
 from fastapi import APIRouter, HTTPException
 
 from app.schemas import ScanRequest, StandardResponse
@@ -43,15 +44,15 @@ def make_response(target: str, data: dict, waf: str | None = None) -> StandardRe
 @router.post("/port", response_model=StandardResponse)
 async def api_scan_port(req: ScanRequest):
     target = validate_target(req.target)
-    result = scan_ports(target, req.ports)
+    result = await asyncio.to_thread(scan_ports, target, req.ports)
     if "error" not in result and result.get('open_ports'):
-        result['banners'] = analyze_banners(result['ip'], result['open_ports'])
+        result['banners'] = await asyncio.to_thread(analyze_banners, result['ip'], result['open_ports'])
     return make_response(target, result)
 
 @router.post("/ssl", response_model=StandardResponse)
 async def api_scan_ssl(req: ScanRequest):
     target = validate_target(req.target)
-    result = check_ssl_certificate(target)
+    result = await asyncio.to_thread(check_ssl_certificate, target)
     return make_response(target, result)
 
 @router.post("/header", response_model=StandardResponse)
@@ -92,7 +93,7 @@ async def api_scan_methods(req: ScanRequest):
 @router.post("/dns", response_model=StandardResponse)
 async def api_scan_dns(req: ScanRequest):
     target = validate_target(req.target)
-    result = check_dns(target)
+    result = await asyncio.to_thread(check_dns, target)
     return make_response(target, result)
 
 @router.post("/fingerprint", response_model=StandardResponse)
@@ -113,3 +114,47 @@ async def api_scan_upload(req: ScanRequest):
     waf = await check_target_waf(target)
     result = await scan_upload_vulnerability(target)
     return make_response(target, result, waf=waf)
+
+@router.post("/full", response_model=StandardResponse)
+async def api_scan_full(req: ScanRequest):
+    target = validate_target(req.target)
+    waf_task = check_target_waf(target)
+    
+    port_task = asyncio.to_thread(scan_ports, target, req.ports)
+    ssl_task = asyncio.to_thread(check_ssl_certificate, target)
+    header_task = check_security_headers(target)
+    url = target if target.startswith("http") else f"http://{target}"
+    dir_task = enumerate_directories(url)
+    subdomain_task = enumerate_subdomains(target)
+    cors_task = check_cors(target)
+    methods_task = check_methods(target)
+    dns_task = asyncio.to_thread(check_dns, target)
+    fingerprint_task = get_fingerprint(target)
+
+    tasks = [
+        port_task, ssl_task, header_task, dir_task, 
+        subdomain_task, cors_task, methods_task, dns_task, fingerprint_task
+    ]
+
+    if req.consent:
+        tasks.append(scan_upload_vulnerability(target))
+
+    waf = await waf_task
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    full_report = {
+        "port": results[0] if not isinstance(results[0], Exception) else {"error": str(results[0])},
+        "ssl": results[1] if not isinstance(results[1], Exception) else {"error": str(results[1])},
+        "header": results[2] if not isinstance(results[2], Exception) else {"error": str(results[2])},
+        "dir": {"directories": results[3]} if not isinstance(results[3], Exception) else {"error": str(results[3])},
+        "subdomain": results[4] if not isinstance(results[4], Exception) else {"error": str(results[4])},
+        "cors": results[5] if not isinstance(results[5], Exception) else {"error": str(results[5])},
+        "methods": results[6] if not isinstance(results[6], Exception) else {"error": str(results[6])},
+        "dns": results[7] if not isinstance(results[7], Exception) else {"error": str(results[7])},
+        "fingerprint": results[8] if not isinstance(results[8], Exception) else {"error": str(results[8])},
+    }
+
+    if req.consent and len(results) > 9:
+        full_report["upload"] = results[9] if not isinstance(results[9], Exception) else {"error": str(results[9])}
+
+    return make_response(target, full_report, waf=waf)

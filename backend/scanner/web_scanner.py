@@ -1,5 +1,18 @@
+import os
 import httpx
 import asyncio
+
+WORDLIST_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "wordlists", "directories.txt")
+
+def load_wordlist():
+    if os.path.exists(WORDLIST_PATH):
+        with open(WORDLIST_PATH, "r", encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
+    return [
+        'admin', 'login', 'dashboard', 'uploads', 'images', 
+        'backup', 'db', 'api', 'v1', 'v2', 'test', 'config.php',
+        'wp-admin', '.env', '.git', 'phpmyadmin', 'robots.txt'
+    ]
 
 async def check_security_headers(target_url: str):
     if not target_url.startswith('http'):
@@ -53,12 +66,7 @@ async def enumerate_directories(target_url: str):
         target_url = 'http://' + target_url
     target_url = target_url.rstrip('/')
 
-    wordlist = [
-        'admin', 'login', 'dashboard', 'uploads', 'images', 
-        'backup', 'db', 'api', 'v1', 'v2', 'test', 'config.php',
-        'wp-admin', '.env', '.git', 'phpmyadmin', 'robots.txt'
-    ]
-
+    wordlist = load_wordlist()
     found_directories = []
     semaphore = asyncio.Semaphore(10)
 
