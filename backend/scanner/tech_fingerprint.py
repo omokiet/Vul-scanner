@@ -2,6 +2,7 @@ import os
 import json
 import httpx
 from bs4 import BeautifulSoup
+from scanner.utils import resolve_target_url
 
 FINGERPRINTS_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "fingerprints.json")
 
@@ -15,16 +16,14 @@ def load_fingerprints():
     }
 
 async def get_fingerprint(target_url: str):
-    if not target_url.startswith('http'):
-        target_url = 'http://' + target_url
-
     detected = set()
     server_header = "Unknown"
     patterns = load_fingerprints()
 
     try:
-        async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=5.0) as client:
-            response = await client.get(target_url)
+        async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=6.0) as client:
+            url = await resolve_target_url(client, target_url)
+            response = await client.get(url)
             headers = response.headers
             html_content = response.text.lower()
             soup = BeautifulSoup(response.text, 'html.parser')
@@ -40,18 +39,16 @@ async def get_fingerprint(target_url: str):
         if generator_meta and generator_meta.get('content'):
             detected.add(f"Generator: {generator_meta['content']}")
 
-        # Match CMS patterns
         for cms_name, cms_sigs in patterns.get("cms", {}).items():
             if any(sig.lower() in html_content for sig in cms_sigs):
                 detected.add(f"CMS: {cms_name}")
 
-        # Match Framework patterns
         for fw_name, fw_sigs in patterns.get("frameworks", {}).items():
             if any(sig.lower() in html_content or sig.lower() in str(headers).lower() for sig in fw_sigs):
                 detected.add(f"Framework: {fw_name}")
 
         return {
-            "target": target_url,
+            "target": url,
             "server_header": server_header,
             "technologies": list(detected)
         }

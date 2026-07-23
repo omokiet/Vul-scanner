@@ -1,26 +1,22 @@
 import httpx
+from scanner.utils import resolve_target_url
 
 async def scan_upload_vulnerability(target_url: str):
-    if not target_url.startswith('http'):
-        target_url = 'http://' + target_url
-
-    target_url = target_url.rstrip('/')
-
     upload_endpoints = [
         '/upload', '/api/upload', '/uploads', '/api/uploads/file', 
         '/upload.php', '/file_upload'
     ]
 
     vulnerabilities = []
-
     payloads = [
         {"name": "test_script.php", "type": "application/x-httpd-php", "content": b"<?php echo 'vul_scan_test'; ?>"},
         {"name": "spam_ad.pdf", "type": "application/pdf", "content": b"%PDF-1.4\n%Fake PDF ad content"}
     ]
 
-    async with httpx.AsyncClient(verify=False, timeout=5.0) as client:
+    async with httpx.AsyncClient(verify=False, timeout=6.0) as client:
+        base_url = (await resolve_target_url(client, target_url)).rstrip('/')
         for endpoint in upload_endpoints:
-            url = f"{target_url}{endpoint}"
+            url = f"{base_url}{endpoint}"
 
             for payload in payloads:
                 try:

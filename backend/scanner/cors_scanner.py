@@ -1,20 +1,20 @@
 import httpx
+from scanner.utils import resolve_target_url
 
 async def check_cors(target_url: str):
-    if not target_url.startswith('http'):
-        target_url = 'http://' + target_url
-
     test_origins = ["http://evil-attacker-domain.com", "null"]
     vulnerabilities = []
     is_vulnerable = False
     acao = None
     acac = None
+    resolved_url = target_url
 
-    async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=5.0) as client:
+    async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=6.0) as client:
+        resolved_url = await resolve_target_url(client, target_url)
         for origin in test_origins:
             try:
                 headers = {"Origin": origin}
-                response = await client.get(target_url, headers=headers)
+                response = await client.get(resolved_url, headers=headers)
                 
                 resp_headers = response.headers
                 curr_acao = resp_headers.get("Access-Control-Allow-Origin")
@@ -40,7 +40,7 @@ async def check_cors(target_url: str):
                 continue
 
     return {
-        "target": target_url,
+        "target": resolved_url,
         "vulnerable": is_vulnerable,
         "acao_header": acao,
         "acac_header": acac,

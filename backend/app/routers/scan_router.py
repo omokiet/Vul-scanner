@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.schemas import ScanRequest, StandardResponse
 from app.dependencies import validate_target, detect_waf
+from scanner.utils import resolve_target_url
 from scanner.port_scanner import scan_ports
 from scanner.banner_scanner import analyze_banners
 from scanner.web_scanner import check_security_headers, enumerate_directories
@@ -19,8 +20,8 @@ router = APIRouter(prefix="/api/scan", tags=["Scan"])
 
 async def check_target_waf(target: str) -> str | None:
     try:
-        url = target if target.startswith("http") else f"http://{target}"
-        async with httpx.AsyncClient(verify=False, timeout=3.0) as client:
+        async with httpx.AsyncClient(verify=False, timeout=4.0) as client:
+            url = await resolve_target_url(client, target)
             resp = await client.head(url)
             return detect_waf(dict(resp.headers))
     except Exception:
@@ -66,8 +67,7 @@ async def api_scan_header(req: ScanRequest):
 async def api_scan_dir(req: ScanRequest):
     target = validate_target(req.target)
     waf = await check_target_waf(target)
-    url = target if target.startswith("http") else f"http://{target}"
-    dirs = await enumerate_directories(url)
+    dirs = await enumerate_directories(target)
     return make_response(target, {"directories": dirs}, waf=waf)
 
 @router.post("/subdomain", response_model=StandardResponse)
@@ -123,8 +123,7 @@ async def api_scan_full(req: ScanRequest):
     port_task = asyncio.to_thread(scan_ports, target, req.ports)
     ssl_task = asyncio.to_thread(check_ssl_certificate, target)
     header_task = check_security_headers(target)
-    url = target if target.startswith("http") else f"http://{target}"
-    dir_task = enumerate_directories(url)
+    dir_task = enumerate_directories(target)
     subdomain_task = enumerate_subdomains(target)
     cors_task = check_cors(target)
     methods_task = check_methods(target)
