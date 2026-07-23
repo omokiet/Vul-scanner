@@ -31,7 +31,8 @@ SECURITY_HEADERS = [
 COMMON_DIRECTORIES = [
     'admin', 'login', 'config.php', '.env', '.git/', 
     'backup', 'db.sql', 'phpmyadmin', 'test', 'dashboard',
-    'robots.txt', 'wp-admin', 'api'
+    'robots.txt', 'wp-admin', 'api', 'uploads', 'upload', 
+    'files', 'media', 'uploads/file'
 ]
 
 def check_security_headers(url):
@@ -113,8 +114,16 @@ def enumerate_directories(target_url, max_threads=10):
         pass
     
     logger.info(f"Mở {max_threads} luồng nhồi tải Fuzzing các thư mục...")
+    
+    # Sinh biến thể (lowercase, UPPERCASE, TitleCase)
+    mutated_dirs = set()
+    for d in COMMON_DIRECTORIES:
+        mutated_dirs.add(d.lower())
+        mutated_dirs.add(d.upper())
+        mutated_dirs.add(d.title())
+        
     with ThreadPoolExecutor(max_workers=max_threads) as executor:
-        futures = [executor.submit(check_single_directory, target_url, dir_name, is_catch_all, baseline_length) for dir_name in COMMON_DIRECTORIES]
+        futures = [executor.submit(check_single_directory, target_url, dir_name, is_catch_all, baseline_length) for dir_name in mutated_dirs]
         
         for future in futures:
             dir_name, status = future.result()

@@ -14,6 +14,7 @@ from scanner.cors_scanner import check_cors
 from scanner.http_methods_scanner import check_methods
 from scanner.dns_scanner import check_dns
 from scanner.tech_fingerprint import get_fingerprint
+from scanner.upload_scanner import scan_upload_vulnerability
 
 app = FastAPI(title="Vul-Scanner API")
 
@@ -122,6 +123,14 @@ def api_scan_dns(req: ScanRequest):
 def api_scan_fingerprint(req: ScanRequest):
     validate_target(req.target)
     result = get_fingerprint(req.target)
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+@app.post("/api/scan/upload")
+def api_scan_upload(req: ScanRequest):
+    validate_target(req.target)
+    result = scan_upload_vulnerability(req.target)
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
     return result
