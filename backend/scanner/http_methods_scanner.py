@@ -4,7 +4,7 @@ async def check_methods(target_url: str):
     if not target_url.startswith('http'):
         target_url = 'http://' + target_url
 
-    dangerous_methods = ["PUT", "DELETE", "CONNECT", "TRACE"]
+    dangerous_methods = ["PUT", "DELETE", "CONNECT", "TRACE", "PATCH"]
     detected_dangerous = []
 
     try:
