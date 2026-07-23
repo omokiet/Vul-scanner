@@ -38,6 +38,8 @@ async def check_security_headers(target_url: str):
             "missing_headers": missing,
             "total_missing": len(missing)
         }
+    except httpx.ReadTimeout:
+        return {"error": "Mục tiêu mở cổng nhưng bỏ rơi request HTTP (Timeout / Firewall Block)"}
     except Exception as e:
         return {"error": f"Không thể kết nối đến mục tiêu: {str(e)}"}
 

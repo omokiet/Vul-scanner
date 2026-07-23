@@ -25,5 +25,7 @@ async def check_methods(target_url: str):
             "dangerous_methods": detected_dangerous,
             "is_vulnerable": len(detected_dangerous) > 0
         }
+    except httpx.ReadTimeout:
+        return {"error": "Mục tiêu mở cổng nhưng bỏ rơi request HTTP (Timeout / Firewall Block)"}
     except Exception as e:
         return {"error": f"Lỗi kiểm tra HTTP Methods: {str(e)}"}

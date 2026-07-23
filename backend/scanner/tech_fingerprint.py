@@ -52,5 +52,7 @@ async def get_fingerprint(target_url: str):
             "server_header": server_header,
             "technologies": list(detected)
         }
+    except httpx.ReadTimeout:
+        return {"error": "Mục tiêu mở cổng nhưng bỏ rơi request HTTP (Timeout / Firewall Block)"}
     except Exception as e:
         return {"error": f"Lỗi nhận diện công nghệ: {str(e)}"}
