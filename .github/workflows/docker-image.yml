@@ -69,15 +69,25 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha
 
-      - name: Build and push Docker image
+      - name: Build and push Backend image
         uses: docker/build-push-action@v5
         with:
-          context: .
+          context: ./backend
+          file: ./backend/Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=ghcr.io/${{ env.REPO }}:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ env.REPO }}:buildcache,mode=max
+          tags: ghcr.io/${{ env.REPO }}-backend:latest
+          cache-from: type=registry,ref=ghcr.io/${{ env.REPO }}-backend:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ env.REPO }}-backend:buildcache,mode=max
+
+      - name: Build and push Frontend image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile.prod
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/${{ env.REPO }}-frontend:latest
+          cache-from: type=registry,ref=ghcr.io/${{ env.REPO }}-frontend:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ env.REPO }}-frontend:buildcache,mode=max
 
       - name: Trigger Render Deploy
         if: github.event_name != 'pull_request'
