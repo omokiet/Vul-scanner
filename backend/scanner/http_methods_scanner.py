@@ -1,34 +1,30 @@
-import requests
-import logging
+import httpx
 
-logger = logging.getLogger("HTTPMethodsScanner")
+async def check_methods(target_url: str):
+    if not target_url.startswith('http'):
+        target_url = 'http://' + target_url
 
-def check_methods(target):
-    if not target.startswith("http"):
-        target = "http://" + target
-        
+    dangerous_methods = ["PUT", "DELETE", "CONNECT", "TRACE"]
+    detected_dangerous = []
+
     try:
-        # Kiem tra OPTIONS
-        opts = requests.options(target, timeout=10, verify=False)
-        allowed_methods = opts.headers.get("Allow", "")
-        
-        # Kiem tra TRACE
-        trace = requests.request("TRACE", target, timeout=10, verify=False)
-        
-        dangerous_methods = []
-        
-        if "PUT" in allowed_methods: dangerous_methods.append("PUT (Ghi file trái phép)")
-        if "DELETE" in allowed_methods: dangerous_methods.append("DELETE (Xóa file hệ thống)")
-        
-        if trace.status_code == 200 and "TRACE /" in trace.text:
-            dangerous_methods.append("TRACE (Lỗ hổng Cross-Site Tracing - XST)")
-            
+        async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=5.0) as client:
+            options_resp = await client.request("OPTIONS", target_url)
+            allow_header = options_resp.headers.get("Allow", "")
+
+            for method in dangerous_methods:
+                try:
+                    resp = await client.request(method, target_url)
+                    if resp.status_code not in [405, 501, 403, 400]:
+                        detected_dangerous.append(f"{method} (HTTP Status {resp.status_code})")
+                except Exception:
+                    continue
+
         return {
-            "allowed_methods_header": allowed_methods,
-            "dangerous_methods": dangerous_methods,
-            "is_vulnerable": len(dangerous_methods) > 0
+            "target": target_url,
+            "allowed_methods_header": allow_header,
+            "dangerous_methods": detected_dangerous,
+            "is_vulnerable": len(detected_dangerous) > 0
         }
-    except requests.exceptions.SSLError:
-        return {"error": "Server từ chối kết nối SSL/TLS (Cấu hình chứng chỉ bị lỗi hoặc bị chặn)."}
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": f"Lỗi kiểm tra HTTP Methods: {str(e)}"}

@@ -1,37 +1,39 @@
-import requests
-import logging
+import httpx
 
-logger = logging.getLogger("CORSScanner")
+async def check_cors(target_url: str):
+    if not target_url.startswith('http'):
+        target_url = 'http://' + target_url
 
-def check_cors(target):
-    if not target.startswith("http"):
-        target = "http://" + target
-    
-    evil_origin = "https://evil-attacker.com"
-    headers = {"Origin": evil_origin}
-    
+    test_origin = "http://evil-attacker-domain.com"
+    headers = {"Origin": test_origin}
+
     try:
-        response = requests.get(target, headers=headers, timeout=10, verify=False)
-        acao = response.headers.get("Access-Control-Allow-Origin", "")
-        acac = response.headers.get("Access-Control-Allow-Credentials", "")
+        async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=5.0) as client:
+            response = await client.get(target_url, headers=headers)
         
+        resp_headers = response.headers
+        acao = resp_headers.get("Access-Control-Allow-Origin")
+        acac = resp_headers.get("Access-Control-Allow-Credentials")
+
         vulnerabilities = []
         is_vulnerable = False
-        
+
         if acao == "*":
-            vulnerabilities.append("CORS Wildcard (*) được phép. Dễ bị tấn công nếu có Allow-Credentials (Mức độ: Medium).")
             is_vulnerable = True
-        elif acao == evil_origin:
-            vulnerabilities.append("CORS Trust Arbitrary Origin: Bị phản xạ Origin độc hại. Rủi ro chiếm phiên cực cao (Mức độ: Critical).")
+            vulnerabilities.append("CORS cấu hình 'Access-Control-Allow-Origin: *' (Mức độ: Medium). Cho phép bất kỳ trang web nào đọc tài nguyên.")
+        elif acao == test_origin:
             is_vulnerable = True
-            
+            if acac == "true":
+                vulnerabilities.append("CORS cực kỳ nguy hiểm: Phản hồi Wildcard/Arbitrary Origin kèm 'Access-Control-Allow-Credentials: true' (Mức độ: High). Tin tặc có thể đánh cắp Cookie/Session.")
+            else:
+                vulnerabilities.append(f"CORS tin tưởng Origin bất kỳ '{test_origin}' (Mức độ: Medium).")
+
         return {
+            "target": target_url,
             "vulnerable": is_vulnerable,
             "acao_header": acao,
             "acac_header": acac,
             "details": vulnerabilities
         }
-    except requests.exceptions.SSLError:
-        return {"error": "Server từ chối kết nối SSL/TLS (Cấu hình chứng chỉ bị lỗi hoặc bị chặn)."}
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": f"Lỗi kiểm tra CORS: {str(e)}"}

@@ -1,4 +1,4 @@
-import requests
+import httpx
 from fastapi import APIRouter, HTTPException
 
 from app.schemas import ScanRequest, StandardResponse
@@ -16,11 +16,12 @@ from scanner.upload_scanner import scan_upload_vulnerability
 
 router = APIRouter(prefix="/api/scan", tags=["Scan"])
 
-def check_target_waf(target: str) -> str | None:
+async def check_target_waf(target: str) -> str | None:
     try:
         url = target if target.startswith("http") else f"http://{target}"
-        resp = requests.head(url, timeout=3, verify=False)
-        return detect_waf(dict(resp.headers))
+        async with httpx.AsyncClient(verify=False, timeout=3.0) as client:
+            resp = await client.head(url)
+            return detect_waf(dict(resp.headers))
     except Exception:
         return None
 
@@ -40,7 +41,7 @@ def make_response(target: str, data: dict, waf: str | None = None) -> StandardRe
     )
 
 @router.post("/port", response_model=StandardResponse)
-def api_scan_port(req: ScanRequest):
+async def api_scan_port(req: ScanRequest):
     target = validate_target(req.target)
     result = scan_ports(target, req.ports)
     if "error" not in result and result.get('open_ports'):
@@ -48,67 +49,67 @@ def api_scan_port(req: ScanRequest):
     return make_response(target, result)
 
 @router.post("/ssl", response_model=StandardResponse)
-def api_scan_ssl(req: ScanRequest):
+async def api_scan_ssl(req: ScanRequest):
     target = validate_target(req.target)
     result = check_ssl_certificate(target)
     return make_response(target, result)
 
 @router.post("/header", response_model=StandardResponse)
-def api_scan_header(req: ScanRequest):
+async def api_scan_header(req: ScanRequest):
     target = validate_target(req.target)
-    waf = check_target_waf(target)
-    result = check_security_headers(target)
+    waf = await check_target_waf(target)
+    result = await check_security_headers(target)
     return make_response(target, result, waf=waf)
 
 @router.post("/dir", response_model=StandardResponse)
-def api_scan_dir(req: ScanRequest):
+async def api_scan_dir(req: ScanRequest):
     target = validate_target(req.target)
-    waf = check_target_waf(target)
+    waf = await check_target_waf(target)
     url = target if target.startswith("http") else f"http://{target}"
-    dirs = enumerate_directories(url)
+    dirs = await enumerate_directories(url)
     return make_response(target, {"directories": dirs}, waf=waf)
 
 @router.post("/subdomain", response_model=StandardResponse)
-def api_scan_subdomain(req: ScanRequest):
+async def api_scan_subdomain(req: ScanRequest):
     target = validate_target(req.target)
-    result = enumerate_subdomains(target)
+    result = await enumerate_subdomains(target)
     return make_response(target, result)
 
 @router.post("/cors", response_model=StandardResponse)
-def api_scan_cors(req: ScanRequest):
+async def api_scan_cors(req: ScanRequest):
     target = validate_target(req.target)
-    waf = check_target_waf(target)
-    result = check_cors(target)
+    waf = await check_target_waf(target)
+    result = await check_cors(target)
     return make_response(target, result, waf=waf)
 
 @router.post("/methods", response_model=StandardResponse)
-def api_scan_methods(req: ScanRequest):
+async def api_scan_methods(req: ScanRequest):
     target = validate_target(req.target)
-    waf = check_target_waf(target)
-    result = check_methods(target)
+    waf = await check_target_waf(target)
+    result = await check_methods(target)
     return make_response(target, result, waf=waf)
 
 @router.post("/dns", response_model=StandardResponse)
-def api_scan_dns(req: ScanRequest):
+async def api_scan_dns(req: ScanRequest):
     target = validate_target(req.target)
     result = check_dns(target)
     return make_response(target, result)
 
 @router.post("/fingerprint", response_model=StandardResponse)
-def api_scan_fingerprint(req: ScanRequest):
+async def api_scan_fingerprint(req: ScanRequest):
     target = validate_target(req.target)
-    waf = check_target_waf(target)
-    result = get_fingerprint(target)
+    waf = await check_target_waf(target)
+    result = await get_fingerprint(target)
     return make_response(target, result, waf=waf)
 
 @router.post("/upload", response_model=StandardResponse)
-def api_scan_upload(req: ScanRequest):
+async def api_scan_upload(req: ScanRequest):
     if not req.consent:
         raise HTTPException(
             status_code=403, 
             detail="Cần xác nhận quyền sở hữu mục tiêu (consent=True) để chạy Upload Scanner."
         )
     target = validate_target(req.target)
-    waf = check_target_waf(target)
-    result = scan_upload_vulnerability(target)
+    waf = await check_target_waf(target)
+    result = await scan_upload_vulnerability(target)
     return make_response(target, result, waf=waf)
