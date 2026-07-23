@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import axios from 'axios';
-import { Shield, Globe, Lock, Search, Folder, ShieldAlert, Cpu, Network, FileWarning, Mail, Fingerprint, Download } from 'lucide-react';
+import { Shield, Globe, Lock, Search, Folder, ShieldAlert, Cpu, Network, FileWarning, Mail, Fingerprint, Download, UploadCloud, AlertTriangle } from 'lucide-react';
 import { FaServer, FaSkullCrossbones } from 'react-icons/fa';
 
 const API_URL = 'http://localhost:8000/api/scan';
@@ -36,6 +36,7 @@ const FindingItem = ({ text, defaultSeverity = "INFO" }) => {
 
 function App() {
   const [target, setTarget] = useState('scanme.nmap.org');
+  const [consent, setConsent] = useState(false);
   const [loading, setLoading] = useState(false);
   const [config, setConfig] = useState({
     port: true,
@@ -45,10 +46,12 @@ function App() {
     methods: true,
     dns: true,
     fingerprint: true,
+    upload: false,
     dir: false,
     subdomain: false,
   });
   const [results, setResults] = useState({});
+  const [waf, setWaf] = useState(null);
   const [error, setError] = useState('');
 
   const handleScan = async (e) => {
@@ -56,9 +59,10 @@ function App() {
     if (!target) return;
     setLoading(true);
     setResults({});
+    setWaf(null);
     setError('');
 
-    const payload = { target, ports: [21, 22, 23, 80, 443, 3306, 8080] };
+    const payload = { target, consent, ports: [21, 22, 23, 80, 443, 3306, 8080] };
     
     try {
       const promises = [];
@@ -73,19 +77,30 @@ function App() {
       if (config.methods) { promises.push(axios.post(`${API_URL}/methods`, payload)); keys.push('methods'); }
       if (config.dns) { promises.push(axios.post(`${API_URL}/dns`, payload)); keys.push('dns'); }
       if (config.fingerprint) { promises.push(axios.post(`${API_URL}/fingerprint`, payload)); keys.push('fingerprint'); }
+      if (config.upload) { promises.push(axios.post(`${API_URL}/upload`, payload)); keys.push('upload'); }
 
       const responses = await Promise.allSettled(promises);
       const newResults = {};
+      let detectedWaf = null;
       
       responses.forEach((res, idx) => {
         const key = keys[idx];
         if (res.status === 'fulfilled') {
-          newResults[key] = res.value.data;
+          const respData = res.value.data;
+          if (respData.waf_detected && !detectedWaf) {
+            detectedWaf = respData.waf_detected;
+          }
+          if (respData.status === 'ok') {
+            newResults[key] = respData.data;
+          } else {
+            newResults[key] = { error: respData.error_message || 'Unspecified Error' };
+          }
         } else {
           newResults[key] = { error: res.reason.response?.data?.detail || res.reason.message };
         }
       });
       
+      setWaf(detectedWaf);
       setResults(newResults);
     } catch (err) {
       setError(err.message);
@@ -94,7 +109,8 @@ function App() {
   };
 
   const handleExport = () => {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(results, null, 2));
+    const reportData = { waf, results };
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(reportData, null, 2));
     const downloadAnchorNode = document.createElement('a');
     downloadAnchorNode.setAttribute("href", dataStr);
     downloadAnchorNode.setAttribute("download", "vul-scanner-report.json");
@@ -146,6 +162,7 @@ function App() {
                     { key: 'methods', label: 'HTTP Methods', icon: <FileWarning className="text-orange-400 w-4 h-4"/> },
                     { key: 'dns', label: 'DNS & Email Sec', icon: <Mail className="text-indigo-400 w-4 h-4"/> },
                     { key: 'fingerprint', label: 'CMS Fingerprint', icon: <Fingerprint className="text-teal-400 w-4 h-4"/> },
+                    { key: 'upload', label: 'File Upload Vulnerability', icon: <UploadCloud className="text-red-400 w-4 h-4"/> },
                     { key: 'dir', label: 'Directory Fuzzing', icon: <Folder className="text-amber-400 w-4 h-4"/> },
                     { key: 'subdomain', label: 'Subdomain Enum', icon: <Cpu className="text-rose-400 w-4 h-4"/> },
                   ].map((item) => (
@@ -160,6 +177,20 @@ function App() {
                       />
                     </label>
                   ))}
+                </div>
+
+                <div className="pt-2">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input 
+                      type="checkbox" 
+                      checked={consent}
+                      onChange={(e) => setConsent(e.target.checked)}
+                      className="mt-1 w-4 h-4 rounded bg-gray-800 border-gray-700 text-red-500 focus:ring-red-500"
+                    />
+                    <span className="text-xs text-gray-400 leading-tight">
+                      Tôi xác nhận có quyền quét và tự chịu trách nhiệm về mặt pháp lý đối với mục tiêu này.
+                    </span>
+                  </label>
                 </div>
 
                 <button 
@@ -185,6 +216,16 @@ function App() {
 
         {/* Results Area */}
         <div className="lg:col-span-8 space-y-6">
+          {waf && (
+            <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-300 flex items-center gap-3">
+              <AlertTriangle className="w-5 h-5 flex-shrink-0" />
+              <div>
+                <h4 className="font-semibold text-sm">Phát hiện WAF / Firewall: {waf}</h4>
+                <p className="text-xs opacity-80">Kết quả quét có thể bị chênh lệch do firewall chặn bớt payload.</p>
+              </div>
+            </div>
+          )}
+
           {Object.keys(results).length > 0 && (
             <div className="flex justify-end">
               <button 
@@ -214,6 +255,35 @@ function App() {
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Upload Scan Results */}
+            {results.upload && (
+              <div className="md:col-span-2 bg-gray-900/50 border border-gray-800 rounded-2xl p-5 hover:border-gray-700 transition-colors">
+                <h3 className="text-red-400 font-medium flex items-center gap-2 mb-4">
+                  <UploadCloud /> File Upload Vulnerability
+                </h3>
+                {results.upload.error ? (
+                  <p className="text-red-400 text-sm">{results.upload.error}</p>
+                ) : (
+                  <div className="space-y-3">
+                    {results.upload.status === "Vulnerable" ? (
+                      results.upload.vulnerabilities?.map((v, i) => (
+                        <div key={i} className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl space-y-1">
+                          <div className="flex justify-between items-center">
+                            <span className="font-bold text-red-400 text-sm">{v.vulnerability} [{v.severity}]</span>
+                            <span className="text-xs text-gray-400">{v.endpoint}</span>
+                          </div>
+                          <p className="text-xs text-gray-300">{v.description}</p>
+                          <p className="text-xs text-emerald-400 pt-1">Fix: {v.remediation}</p>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-emerald-400 text-sm flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>{results.upload.message || "An toàn"}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Port Results */}
             {results.port && (
               <div className="bg-gray-900/50 border border-gray-800 rounded-2xl p-5 hover:border-gray-700 transition-colors">
@@ -312,10 +382,10 @@ function App() {
                     <div className="mt-2">
                       <span className="text-xs text-gray-500 uppercase tracking-wider block mb-2">Detected Tech:</span>
                       <div className="flex flex-wrap gap-2">
-                        {results.fingerprint.technologies.map((t, i) => (
+                        {results.fingerprint.technologies?.map((t, i) => (
                           <span key={i} className="px-2 py-1 bg-teal-500/10 border border-teal-500/20 text-teal-400 text-xs rounded">{t}</span>
                         ))}
-                        {results.fingerprint.technologies.length === 0 && <span className="text-gray-500 text-sm">No specific frameworks detected.</span>}
+                        {results.fingerprint.technologies?.length === 0 && <span className="text-gray-500 text-sm">No specific frameworks detected.</span>}
                       </div>
                     </div>
                   </div>
@@ -335,7 +405,7 @@ function App() {
                   <div className="space-y-3">
                     <p className="text-sm text-gray-400">SPF Record: <span className="text-gray-300 break-all">{results.dns.spf_record || 'Missing'}</span></p>
                     <p className="text-sm text-gray-400">DMARC Record: <span className="text-gray-300 break-all">{results.dns.dmarc_record || 'Missing'}</span></p>
-                    {results.dns.vulnerabilities.length > 0 ? (
+                    {results.dns.vulnerabilities?.length > 0 ? (
                       <div className="mt-2 space-y-1">
                         {results.dns.vulnerabilities.map((v, i) => (
                           <FindingItem key={i} text={v} />
@@ -363,7 +433,7 @@ function App() {
                     <p className="text-sm text-gray-400 flex justify-between"><span>Allow-Credentials:</span> <span className="text-gray-200">{results.cors.acac_header || 'Not Set'}</span></p>
                     {results.cors.vulnerable ? (
                       <div className="mt-2 space-y-1">
-                        {results.cors.details.map((v, i) => (
+                        {results.cors.details?.map((v, i) => (
                           <FindingItem key={i} text={v} />
                         ))}
                       </div>
@@ -388,7 +458,7 @@ function App() {
                     <p className="text-sm text-gray-400">Allowed: <span className="text-gray-300 break-all">{results.methods.allowed_methods_header || 'Unknown'}</span></p>
                     {results.methods.is_vulnerable ? (
                       <div className="mt-2 space-y-1">
-                        {results.methods.dangerous_methods.map((m, i) => (
+                        {results.methods.dangerous_methods?.map((m, i) => (
                           <FindingItem key={i} text={`Dangerous Method: ${m}`} />
                         ))}
                       </div>

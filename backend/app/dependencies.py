@@ -1,5 +1,6 @@
 import socket
 import ipaddress
+from typing import Optional, Dict
 from urllib.parse import urlparse
 from fastapi import HTTPException
 
@@ -25,3 +26,19 @@ def validate_target(target: str) -> str:
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Lỗi: {str(e)}")
     return clean_target
+
+def detect_waf(headers: Dict[str, str]) -> Optional[str]:
+    headers_lower = {k.lower(): v.lower() for k, v in headers.items()}
+    
+    if "cf-ray" in headers_lower or "server" in headers_lower and "cloudflare" in headers_lower["server"]:
+        return "Cloudflare WAF"
+    if "x-amz-cf-id" in headers_lower or "server" in headers_lower and "cloudfront" in headers_lower["server"]:
+        return "AWS CloudFront WAF"
+    if "server" in headers_lower and "akamai" in headers_lower["server"]:
+        return "Akamai WAF"
+    if "x-iinfo" in headers_lower or "incap-ses" in headers_lower:
+        return "Imperva / Incapsula WAF"
+    if "server" in headers_lower and "sucuri" in headers_lower["server"]:
+        return "Sucuri WAF"
+        
+    return None
