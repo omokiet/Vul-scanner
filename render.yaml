@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: vul-scanner-backend
+    env: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /docs
+
+  - type: web
+    name: vul-scanner-frontend
+    env: docker
+    dockerfilePath: ./frontend/Dockerfile.prod
+    dockerContext: ./frontend
+    plan: free
+    # Cần truyền biến môi trường cho quá trình build Nginx
+    envVars:
+      - key: VITE_API_URL
+        value: /api
