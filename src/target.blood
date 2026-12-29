@@ -1,0 +1,68 @@
+namespace vulscan
+
+/// App cần quét. `url` là đúng địa chỉ người dùng đưa, `base` là thư mục để tìm file lộ, luôn kết thúc bằng `/`.
+@derive(Eq, Show)
+pub struct Target { url: str, base: str, host: str, port: u16, https: bool, local: bool }
+
+pub struct BadTarget { why: str }
+
+pub fn is_local(host: str) -> bool {
+    let h = std.text.ascii_lower_str(host)
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h == "[::1]" || h == "0.0.0.0" { return true }
+    let parts = h.split(".")
+    if parts.len() != 4 { return false }
+    let nums: Vec<u64> = []
+    for p in parts { nums.push(std.num.parse_u64(p) ?? 999) }
+    if nums[3] > 255 { return false }
+    nums[0] == 127 || nums[0] == 10 || (nums[0] == 192 && nums[1] == 168) || (nums[0] == 172 && nums[1] >= 16 && nums[1] <= 31)
+}
+
+pub fn Target.parse(input: str) -> Target fails { BadTarget } {
+    let text = input.trim()
+    let host_part = text.split("/")[0].split(":")[0].clone()
+    let full = if text.contains("://") { text.clone() } else if is_local(host_part) || text.starts_with("[::1]") { "http://$text" } else { "https://$text" }
+    let u = std.url.parse(full) catch { _ => fail BadTarget { why: "\"$input\" không phải địa chỉ hợp lệ" } }
+    if u.scheme != "http" && u.scheme != "https" { fail BadTarget { why: "chỉ quét được địa chỉ http hoặc https" } }
+    if u.host.is_empty() { fail BadTarget { why: "\"$input\" thiếu tên miền" } }
+    let https = u.scheme == "https"
+    let slash = if u.path.ends_with("/") { "" } else { "/" }
+    let query = if u.query is .Some(q) { "?$q" } else { "" }
+    Target {
+        url: "${u.origin()}${u.path}$query",
+        base: "${u.origin()}${u.path}$slash",
+        host: u.host.clone(),
+        port: u.port ?? (if https { 443 } else { 80 }),
+        https,
+        local: is_local(u.host),
+    }
+}
+
+/// Khác mỗi `www.` thì vẫn là một app.
+pub fn same_site(a: str, b: str) -> bool {
+    let x = a.strip_prefix("www.") ?? a.clone()
+    let y = b.strip_prefix("www.") ?? b.clone()
+    x == y
+}
+
+test "adds a scheme and keeps port and sub-path" {
+    assert Target.parse("myapp.com")? == Target { url: "https://myapp.com/", base: "https://myapp.com/", host: "myapp.com", port: 443, https: true, local: false }
+    assert Target.parse("localhost:3000")? == Target { url: "http://localhost:3000/", base: "http://localhost:3000/", host: "localhost", port: 3000, https: false, local: true }
+    let page = Target.parse("https://a.github.io/app?x=1#y")?
+    assert page.url == "https://a.github.io/app?x=1" && page.base == "https://a.github.io/app/"
+    assert Target.parse("192.168.1.5:8080")?.base == "http://192.168.1.5:8080/"
+}
+
+test "refuses what it cannot scan" {
+    assert (try Target.parse("ftp://a.com")).is_err()
+    assert (try Target.parse("file:///etc/passwd")).is_err()
+    assert (try Target.parse("")).is_err()
+}
+
+test "local addresses" {
+    for h in ["localhost", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.9", "[::1]", "app.localhost"] { assert is_local(h) }
+    for h in ["myapp.com", "8.8.8.8", "172.32.0.1", "10.evil.com", "localhost.evil.com"] { assert !is_local(h) }
+}
+
+test "www is the same site" {
+    assert same_site("www.a.vn", "a.vn") && !same_site("a.vn", "b.vn")
+}

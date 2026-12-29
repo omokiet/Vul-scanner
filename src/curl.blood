@@ -1,0 +1,86 @@
+namespace vulscan
+
+/// Một lần gọi `curl`. Dùng `curl` vì thư viện HTTPS của Blood chỉ có TLS 1.3 và chưa được kiểm định.
+pub struct Ask { url: str, extra: Vec<str> = [] }
+
+/// `code` là mã thoát của `curl`, bằng 0 khi nhận được phản hồi.
+pub struct Reply { code: u64, status: u64, url: str, detail: str, certs: str, headers: str, body: str }
+
+pub const MAX_PAGE: str = "5000000"
+
+fn Ask.command(a: Ask) -> std.sys.Command {
+    let args: Vec<str> = ["-q", "-s", "-i", "-g", "--proto", "=http,https", "--connect-timeout", "5", "-m", "10", "--ssl-revoke-best-effort", "-A", "Mozilla/5.0 (vulscan)"]
+    args.append_cloned(a.extra)
+    args.append_cloned(["-w", "%{stderr}%{http_code}\\n%{url_effective}\\n%{errormsg}\\n%{certs}", "--", a.url.clone()])
+    std.sys.Command { args, ..std.sys.command("curl") }
+}
+
+/// Bỏ các khối header của những bước chuyển hướng, giữ khối cuối cùng.
+fn split_head(raw: str) -> (str, str) {
+    let head = ""
+    let at: u64 = 0
+    while std.text.matches_at(raw, at, "HTTP/") {
+        let end = raw.find_from("\r\n\r\n", at) catch { NotFound => break }
+        head = raw[at..end].clone()
+        at = end + 4
+    }
+    (head, raw[at..].clone())
+}
+
+pub fn Reply.parse(code: u64, stdout: str, stderr: str) -> Reply {
+    let meta = stderr.lines()
+    let (headers, body) = split_head(stdout)
+    let certs = if meta.len() > 3 { std.text.join(meta.slice(3, meta.len()), "\n") } else { "" }
+    Reply { code, status: std.num.parse_u64(meta.get_cloned(0) ?? "") ?? 0, url: meta.get_cloned(1) ?? "", detail: meta.get_cloned(2) ?? "", certs, headers, body }
+}
+
+/// Gửi mọi yêu cầu, tối đa 10 cái cùng lúc, trả kết quả theo đúng thứ tự.
+pub fn send(asks: Vec<Ask>) -> Vec<Reply> needs { std.sys.Process } fails { std.sys.IoError } {
+    let out: Vec<Reply> = []
+    for o in std.sys.run_batch([a.command() for a in asks], 10)? {
+        let code: u64 = if o.status is .Code(n) { n.to_u64() } else { 255 }
+        out.push(Reply.parse(code, o.stdout, o.stderr))
+    }
+    out
+}
+
+pub fn Reply.header(r: Reply, name: str) -> Option<str> {
+    let want = std.text.ascii_lower_str(name)
+    for line in r.headers.lines() {
+        let at = line.find(":") catch { NotFound => continue }
+        let key = line[..at].clone()
+        let value = line[at + 1..].clone()
+        if std.text.ascii_lower_str(key) == want { return .Some(value.trim()) }
+    }
+    .None
+}
+
+/// Vì sao phản hồi này không dùng để kết luận được. `.None` là dùng được.
+/// 404 vẫn dùng được, vì API thường không có trang chủ.
+pub fn Reply.problem(r: Reply) -> Option<str> {
+    match r.code {
+        0 => if r.status == 0 { .Some("curl trả về dữ liệu lạ") } else if r.status == 401 || r.status == 403 || r.status == 429 || r.status >= 500 { .Some("app trả về mã ${r.status}") } else { .None }
+        2 => .Some("curl trên máy quá cũ, cần bản 7.75 trở lên")
+        6 => .Some("không tìm thấy tên miền")
+        7 => .Some("không kết nối được, kiểm tra lại địa chỉ và xem app có đang chạy không")
+        28 => .Some("app không trả lời kịp. App gói miễn phí có thể đang ngủ: mở app trên trình duyệt rồi quét lại")
+        35 => .Some("bắt tay TLS thất bại")
+        47 => .Some("app chuyển hướng quá nhiều lần")
+        60 => .Some("chứng chỉ không hợp lệ")
+        63 => .Some("trang lớn hơn 5 MB")
+        _ => .Some("curl báo lỗi ${r.code}: ${r.detail}")
+    }
+}
+
+test "keeps the last header block after redirects" {
+    let r = Reply.parse(0, "HTTP/1.1 302 Found\r\nLocation: /b\r\nX-A: cũ\r\n\r\nHTTP/2 200 \r\nContent-Type: text/html\r\nX-A: a:b \r\n\r\n<p>xin chào</p>", "200\nhttps://a.vn/b\n\nSubject:CN=a.vn\nExpire Date:2027-02-22 23:53:08 GMT")
+    assert r.status == 200 && r.url == "https://a.vn/b" && r.body == "<p>xin chào</p>"
+    assert r.header("x-a") == .Some("a:b") && r.header("Location") == .None
+    assert r.certs.contains("Expire Date")
+}
+
+test "says why a reply cannot be trusted" {
+    assert Reply.parse(28, "", "000\nhttps://a.vn/\ntimeout").problem().is_some()
+    assert Reply.parse(0, "HTTP/1.1 403 Forbidden\r\n\r\n", "403\nx\n").problem() == .Some("app trả về mã 403")
+    assert Reply.parse(0, "HTTP/1.1 404 Not Found\r\n\r\n", "404\nx\n").problem() == .None
+}

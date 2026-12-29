@@ -1,0 +1,99 @@
+namespace vulscan
+
+@derive(Copy, Eq, Ord)
+pub enum Severity { Critical, High, Medium, Low }
+
+pub fn Severity.label(s: Severity) -> str {
+    match s {
+        .Critical => "NGHIÊM TRỌNG"
+        .High => "CAO"
+        .Medium => "TRUNG BÌNH"
+        .Low => "THẤP"
+    }
+}
+
+@derive(Eq, Show)
+pub struct Finding { severity: Severity, title: str, evidence: str, exploit: str, fix: str }
+
+impl std.Show for Severity {
+    fn show(s: Severity, mut out: str) { out.push(s.label()) }
+}
+
+pub fn Finding.text(f: Finding) -> str {
+    "[${f.severity.label()}] ${f.title}\n  Bằng chứng: ${f.evidence}\n  Khai thác: ${f.exploit}\n  Cách sửa: ${f.fix}\n"
+}
+
+/// `Unknown` không bao giờ được hiểu là an toàn: đó là lỗi lớn nhất của bản cũ.
+pub enum Outcome {
+    Done { findings: Vec<Finding> }
+    Unknown { why: str }
+    Skipped { why: str }
+}
+
+pub struct Check { name: str, outcome: Outcome }
+
+pub fn done(name: str, move findings: Vec<Finding>) -> Check { Check { name: name.clone(), outcome: .Done(findings) } }
+pub fn unknown(name: str, why: str) -> Check { Check { name: name.clone(), outcome: .Unknown(why.clone()) } }
+pub fn skipped(name: str, why: str) -> Check { Check { name: name.clone(), outcome: .Skipped(why.clone()) } }
+
+pub fn findings_of(checks: Vec<Check>) -> Vec<Finding> {
+    let all: Vec<Finding> = []
+    for c in checks {
+        if c.outcome is .Done(found) { all.append_cloned(found) }
+    }
+    all.sort_by { a, b => a.severity.cmp(b.severity) }
+    all
+}
+
+/// Báo cáo dạng chữ. Terminal in ra, giao diện web chép cho AI: cùng một đoạn này.
+pub fn report(checks: Vec<Check>) -> str {
+    let all = findings_of(checks)
+    let counts: Vec<str> = []
+    for s in [Severity.Critical, Severity.High, Severity.Medium, Severity.Low] {
+        let n: u64 = 0
+        for f in all { if f.severity == s { n += 1 } }
+        if n > 0 { counts.push("$n ${std.text.lower(s.label())}") }
+    }
+    let out = if all.is_empty() { "Không thấy lỗi nào.\n" } else { "${std.text.join(counts, ", ")}\n" }
+    for f in all { out.push("\n${f.text()}") }
+
+    let clean: Vec<str> = []
+    let unclear: Vec<str> = []
+    let skips: Vec<str> = []
+    for c in checks {
+        match c.outcome {
+            .Done(found) => if found.is_empty() { clean.push(c.name.clone()) }
+            .Unknown(why) => unclear.push("${c.name}: $why")
+            .Skipped(why) => skips.push("${c.name} ($why)")
+        }
+    }
+    if !unclear.is_empty() { out.push("\nChưa kết luận được, không có nghĩa là an toàn:\n  ${std.text.join(unclear, "\n  ")}\n") }
+    if !clean.is_empty() { out.push("\nĐã kiểm tra, không thấy lỗi: ${std.text.join(clean, ", ")}\n") }
+    if !skips.is_empty() { out.push("\nBỏ qua: ${std.text.join(skips, ", ")}\n") }
+    out
+}
+
+/// 0 là sạch, 1 là có lỗi, 2 là không thấy lỗi nhưng còn mục chưa kết luận được.
+pub fn exit_code(checks: Vec<Check>) -> u8 {
+    if !findings_of(checks).is_empty() { return 1 }
+    for c in checks { if c.outcome is .Unknown(_) { return 2 } }
+    0
+}
+
+test "report sorts by severity and never calls an unknown check safe" {
+    let low = Finding { severity: .Low, title: "nhỏ", evidence: "a", exploit: "b", fix: "c" }
+    let bad = Finding { severity: .Critical, title: "to", evidence: "a", exploit: "b", fix: "c" }
+    let checks: Vec<Check> = [done("một", [low, bad]), unknown("hai", "app không trả lời kịp"), done("ba", []), skipped("bốn", "tắt")]
+    let text = report(checks)
+    assert text.starts_with("1 nghiêm trọng, 1 thấp\n")
+    assert text.find("[NGHIÊM TRỌNG] to")? < text.find("[THẤP] nhỏ")?
+    assert text.contains("hai: app không trả lời kịp")
+    assert text.contains("không thấy lỗi: ba\n") && text.contains("Bỏ qua: bốn (tắt)")
+}
+
+test "exit code" {
+    let f = Finding { severity: .Low, title: "x", evidence: "", exploit: "", fix: "" }
+    assert exit_code([done("a", [])]) == 0
+    assert exit_code([done("a", []), unknown("b", "")]) == 2
+    assert exit_code([unknown("b", ""), done("a", [f])]) == 1
+}

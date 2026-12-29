@@ -1,0 +1,89 @@
+namespace vulscan
+
+const HELP: str = """
+    vulscan: tìm lỗi và CVE trong web app của bạn
+
+    Cách dùng:
+      vulscan https://myapp.com                         quét app đã deploy
+      vulscan localhost:3000                            quét app đang chạy trên máy
+      vulscan package-lock.json                         tra CVE của thư viện
+      vulscan https://myapp.com package-lock.json       làm cả hai
+      vulscan --ports https://myapp.com                 xem thêm cổng database có mở không
+
+    Đọc được package-lock.json và requirements.txt (có ghi ==phiên bản).
+    Mã thoát: 0 sạch, 1 có lỗi, 2 còn mục chưa kết luận được, 3 dùng sai lệnh.
+
+    Chỉ quét app của bạn hoặc app bạn được phép quét. Công cụ chỉ gửi yêu cầu GET, không sửa gì trên app.
+    Tên và phiên bản thư viện được gửi tới osv.dev, mã CVE được gửi tới first.org. Địa chỉ app thì không.
+
+    """
+
+struct Options { target: Option<Target>, files: Vec<str>, ports: bool }
+
+struct Usage { why: str }
+
+fn is_file(arg: str) -> bool {
+    if arg.contains("://") { return false }
+    arg.ends_with(".json") || arg.ends_with(".txt") || arg.ends_with(".lock") || arg.ends_with(".yaml")
+}
+
+fn read_options(args: Vec<str>) -> Options fails { Usage } {
+    let out = Options { target: .None, files: [], ports: false }
+    for a in args {
+        if a == "--ports" {
+            out.ports = true
+        } else if a.starts_with("-") {
+            fail Usage { why: "không hiểu tùy chọn $a" }
+        } else if is_file(a) {
+            out.files.push(a.clone())
+        } else if out.target.is_some() {
+            fail Usage { why: "mỗi lần chỉ quét một địa chỉ" }
+        } else {
+            out.target = .Some(Target.parse(a) catch { BadTarget { why } => fail Usage { why } })
+        }
+    }
+    if out.target.is_none() && out.files.is_empty() { fail Usage { why: "thiếu địa chỉ app hoặc file cần quét" } }
+    out
+}
+
+fn check_file(path: str) -> Vec<Check> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Usage } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Usage { why: "không đọc được file $path" } }
+    let deps = read_deps(path, text) catch { BadFile { why } => fail Usage { why } }
+    check_deps(deps)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        try {
+            if args.contains("--help") || args.contains("-h") {
+                std.sys.Stdio.write_out(HELP)?
+                return 0
+            }
+            if args.is_empty() { serve()?; return 0 }
+            let opts = read_options(args)?
+            let checks: Vec<Check> = []
+            for f in opts.files { checks.append_cloned(check_file(f)?) }
+            if opts.target is .Some(t) { checks.append_cloned(scan_web(t, opts.ports)?) }
+            std.sys.Stdio.write_out(report(checks))?
+            exit_code(checks)
+        } catch {
+            Usage { why } => {
+                std.sys.Stdio.eprintln("vulscan: $why. Gõ vulscan --help để xem cách dùng")
+                3
+            }
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("vulscan: không chạy được $path. Máy cần có curl (Windows 10 trở lên có sẵn)")
+                3
+            }
+        }
+    }
+}
+
+test "arguments" {
+    let o = read_options(["--ports", "localhost:3000", "a/package-lock.json", "requirements.txt"])?
+    assert o.ports && o.files.len() == 2 && o.target is .Some(t) && t.port == 3000
+    assert (try read_options(["a.com", "b.com"])).is_err() && (try read_options(["--port", "a.com"])).is_err()
+    assert (try read_options(["--ports"])).is_err() && (try read_options(["ftp://a.com"])).is_err()
+    assert is_file("package-lock.json") && !is_file("https://a.vn/data.json")
+}

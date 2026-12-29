@@ -1,0 +1,95 @@
+namespace vulscan
+
+/// CSP và chống nhúng khung chỉ có nghĩa với trang HTML, không báo cho API trả JSON.
+pub fn judge_headers(page: Reply, https: bool) -> Check {
+    let html = std.text.lower(page.header("Content-Type") ?? "text/html").contains("html")
+    let missing: Vec<str> = []
+    let lines: Vec<str> = []
+    let harm: Vec<str> = []
+    let csp = page.header("Content-Security-Policy") ?? ""
+    if html && csp.is_empty() {
+        missing.push("Content-Security-Policy")
+        lines.push("Content-Security-Policy: default-src 'self' (chạy thử bằng Content-Security-Policy-Report-Only trước)")
+        harm.push("nếu app dính lỗi XSS thì script lạ chạy được tự do")
+    }
+    if html && page.header("X-Frame-Options").is_none() && !csp.contains("frame-ancestors") {
+        missing.push("X-Frame-Options")
+        lines.push("X-Frame-Options: DENY")
+        harm.push("trang lạ nhúng app vào khung ẩn để lừa người dùng bấm")
+    }
+    if https && page.header("Strict-Transport-Security").is_none() {
+        missing.push("Strict-Transport-Security")
+        lines.push("Strict-Transport-Security: max-age=31536000")
+        harm.push("lần đầu vào bằng http có thể bị chặn giữa đường")
+    }
+    if page.header("X-Content-Type-Options").is_none() {
+        missing.push("X-Content-Type-Options")
+        lines.push("X-Content-Type-Options: nosniff")
+        harm.push("trình duyệt có thể chạy nhầm file người dùng tải lên như mã lệnh")
+    }
+    if missing.is_empty() { return done("header bảo mật", []) }
+    let serious = missing.contains("Content-Security-Policy") || missing.contains("X-Frame-Options")
+    done("header bảo mật", [Finding {
+        severity: if serious { .Medium } else { .Low },
+        title: "Thiếu header: ${std.text.join(missing, ", ")}",
+        evidence: "phản hồi của ${page.url} không có các header này",
+        exploit: std.text.join(harm, "; "),
+        fix: "thêm ở máy chủ: ${std.text.join(lines, "; ")}",
+    }])
+}
+
+const ORIGINS: [str; 2] = ["https://evil.example", "null"]
+
+/// Kèm một cookie giả, vì FastAPI chỉ trả lại Origin lạ khi yêu cầu có cookie.
+pub fn cors_asks(url: str) -> Vec<Ask> { [Ask { url: url.clone(), extra: ["-H", "Origin: $o", "-H", "Cookie: vulscan=1", "--max-filesize", MAX_PAGE] } for o in ORIGINS] }
+
+/// `Access-Control-Allow-Origin: *` không bị báo, vì trình duyệt không gửi cookie trong trường hợp đó.
+pub fn judge_cors(replies: [Reply]) -> Check {
+    for i in 0..replies.len() {
+        let r = replies[i].clone()
+        // Mã 403 hay 500 ở đây là app từ chối Origin lạ, tức là làm đúng.
+        if r.code != 0 { return unknown("CORS", r.problem() ?? "") }
+        let origin = ORIGINS[i].clone()
+        if r.header("Access-Control-Allow-Origin") == .Some(origin.clone()) && r.header("Access-Control-Allow-Credentials") == .Some("true") {
+            return done("CORS", [Finding {
+                severity: .High,
+                title: "CORS cho trang web lạ đọc dữ liệu bằng cookie của người dùng",
+                evidence: "gửi Origin: $origin tới ${r.url}, app trả lại đúng Origin đó kèm Access-Control-Allow-Credentials: true",
+                exploit: "người dùng đang đăng nhập mở trang của kẻ xấu, trang đó đọc được dữ liệu của họ",
+                fix: "chỉ cho phép đúng tên miền frontend của bạn, không trả lại Origin nhận được",
+            }])
+        }
+    }
+    done("CORS", [])
+}
+
+priv fn reply_with(headers: str) -> Reply { Reply.parse(0, "HTTP/1.1 200 OK\r\n$headers\r\n\r\n", "200\nhttps://a.vn/\n") }
+
+test "all missing headers become one finding" {
+    let found = findings_of([judge_headers(reply_with("Server: x"), true)])
+    assert found.len() == 1 && found[0].severity == .Medium && found[0].title.contains("Strict-Transport-Security")
+    assert !findings_of([judge_headers(reply_with("Server: x"), false)])[0].title.contains("Strict-Transport-Security")
+}
+
+test "a JSON API is not asked for page-only headers" {
+    let found = findings_of([judge_headers(reply_with("Content-Type: application/json"), true)])
+    assert found.len() == 1 && found[0].severity == .Low && !found[0].title.contains("Content-Security-Policy")
+}
+
+test "frame-ancestors replaces X-Frame-Options" {
+    let r = reply_with("content-security-policy: default-src 'self'; frame-ancestors 'none'\r\nx-content-type-options: nosniff\r\nstrict-transport-security: max-age=1")
+    assert findings_of([judge_headers(r, true)]).is_empty()
+}
+
+test "CORS is only a problem with credentials" {
+    let quiet = reply_with("Server: x")
+    let wild = reply_with("Access-Control-Allow-Origin: *")
+    let echo = reply_with("Access-Control-Allow-Origin: https://evil.example\r\nAccess-Control-Allow-Credentials: true")
+    let null_echo = reply_with("Access-Control-Allow-Origin: null\r\nAccess-Control-Allow-Credentials: true")
+    assert findings_of([judge_cors([wild.clone(), wild.clone()])]).is_empty()
+    assert findings_of([judge_cors([echo, quiet.clone()])])[0].severity == .High
+    assert findings_of([judge_cors([quiet, null_echo])]).len() == 1
+    let refused = Reply.parse(0, "HTTP/1.1 500 X\r\n\r\n", "500\nhttps://a.vn/\n")
+    assert judge_cors([refused.clone(), refused]).outcome is .Done(f) && f.is_empty()
+    assert judge_cors([Reply.parse(28, "", "000\n"), wild]).outcome is .Unknown(_)
+}

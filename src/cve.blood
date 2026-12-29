@@ -1,0 +1,365 @@
+namespace vulscan
+
+@derive(std.Json)
+struct OsvPackage { ecosystem: str, name: str }
+
+@derive(std.Json)
+struct OsvQuery { package: OsvPackage, version: str }
+
+@derive(std.Json)
+struct OsvBatch { queries: Vec<OsvQuery> }
+
+/// Một lỗ hổng OSV biết về đúng phiên bản đang dùng.
+@derive(Eq, Show)
+struct Vuln { id: str, summary: str, severity: Severity, cwes: Vec<str>, fixes: Vec<str> }
+
+struct Offline { why: str }
+
+fn query_of(p: Pkg, version: str) -> OsvQuery {
+    OsvQuery { package: OsvPackage { ecosystem: p.ecosystem.clone(), name: p.name.clone() }, version: version.clone() }
+}
+
+fn post(url: str, json: str) -> Ask { Ask { url: url.clone(), extra: ["-H", "Content-Type: application/json", "--data-binary", json.clone()] } }
+
+/// Gửi và đòi mọi phản hồi đều tốt. Thiếu một phản hồi thì kết luận "sạch" sẽ là nói dối.
+fn send_all(asks: Vec<Ask>, who: str) -> Vec<Reply> needs { std.sys.Process } fails { Offline, std.sys.IoError } {
+    let replies = send(asks)?
+    for r in replies {
+        if r.code != 0 || r.status != 200 { fail Offline { why: "$who không trả lời (mã curl ${r.code}, mã web ${r.status}). Kiểm tra mạng rồi chạy lại" } }
+    }
+    replies
+}
+
+/// Ba số đầu của phiên bản. shortcut: bỏ qua phần -beta/-canary, cần so sánh đủ semver nếu gợi ý sai bản thử nghiệm.
+fn numbers(v: str) -> (u64, u64, u64) {
+    let out: Vec<u64> = []
+    let n: u64 = 0
+    let inside = false
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if std.text.is_ascii_digit(b) && n < 1_000_000_000 {
+            n = n * 10 + (b - '0').to_u64()
+            inside = true
+        } else if inside {
+            out.push(n)
+            n = 0
+            inside = false
+        }
+    }
+    if inside { out.push(n) }
+    (out.get_cloned(0) ?? 0, out.get_cloned(1) ?? 0, out.get_cloned(2) ?? 0)
+}
+
+fn newer(a: str, b: str) -> bool {
+    let (x, y) = (numbers(a), numbers(b))
+    if x.0 != y.0 { return x.0 > y.0 }
+    if x.1 != y.1 { return x.1 > y.1 }
+    x.2 > y.2
+}
+
+/// Bản vá gần nhất phía trên `version`.
+fn next_fix(v: Vuln, version: str) -> Option<str> {
+    let best: Option<str> = .None
+    for f in v.fixes {
+        if newer(f, version) && (best.is_none() || newer(best.clone() ?? "", f)) { best = .Some(f.clone()) }
+    }
+    best
+}
+
+fn read_severity(s: str) -> Severity {
+    match s {
+        "CRITICAL" => .Critical
+        "HIGH" => .High
+        "LOW" => .Low
+        _ => .Medium
+    }
+}
+
+fn read_strings(list: Option<std.json.Cursor>) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if list is .Some(c) {
+        let it = c
+        while it.next_elem()? is .Some(x) { out.push(x.as_str()?) }
+    }
+    out
+}
+
+fn read_fixes(vuln: std.json.Cursor, name: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(affected) = vuln.opt_field("affected")? else { return out }
+    while affected.next_elem()? is .Some(a) {
+        let .Some(package) = a.opt_field("package")? else { continue }
+        if std.text.lower(package.str_or("name", "")?) != std.text.lower(name) { continue }
+        let .Some(ranges) = a.opt_field("ranges")? else { continue }
+        while ranges.next_elem()? is .Some(r) {
+            if r.str_or("type", "")? == "GIT" { continue }
+            let .Some(events) = r.opt_field("events")? else { continue }
+            while events.next_elem()? is .Some(e) {
+                if e.opt_str("fixed")? is .Some(f) { out.push(f) }
+            }
+        }
+    }
+    out
+}
+
+/// Đọc trả lời của OSV. Một lỗ hổng có thể nằm ở cả GHSA lẫn PYSEC nên gộp theo mã CVE.
+fn read_vulns(json: str, name: str) -> Vec<Vuln> fails { std.json.Bad } {
+    let out: Vec<Vuln> = []
+    let .Some(vulns) = std.json.Cursor.new(json).opt_field("vulns")? else { return out }
+    while vulns.next_elem()? is .Some(v) {
+        let id = v.str_or("id", "?")?
+        for a in read_strings(v.opt_field("aliases")?)? { if a.starts_with("CVE-") { id = a.clone() } }
+        let level: Option<str> = .None
+        let cwes: Vec<str> = []
+        if v.opt_field("database_specific")? is .Some(d) {
+            level = d.opt_str("severity")?
+            cwes = read_strings(d.opt_field("cwe_ids")?)?
+        }
+        let found = Vuln { id, summary: v.str_or("summary", "")?, severity: read_severity(level.clone() ?? ""), cwes, fixes: read_fixes(v, name)? }
+        let twin: Option<u64> = .None
+        for i in 0..out.len() { if out[i].id == found.id { twin = .Some(i) } }
+        if twin is .Some(i) {
+            // Bản PYSEC không ghi mức độ, nên giữ bản có ghi.
+            if level.is_some() { out[i] = found }
+        } else {
+            out.push(found)
+        }
+    }
+    out
+}
+
+/// Nói bằng tiếng Việt kẻ tấn công được gì. Loại không có ở đây thì dùng mô tả tiếng Anh của OSV.
+fn harm(v: Vuln) -> str {
+    for c in v.cwes {
+        let text = match c {
+            "CWE-79" | "CWE-80" => "chèn mã JavaScript vào trang để chiếm phiên đăng nhập của người khác"
+            "CWE-89" => "chèn lệnh SQL để đọc hoặc sửa database"
+            "CWE-78" | "CWE-77" => "chạy được lệnh trên máy chủ"
+            "CWE-94" | "CWE-95" | "CWE-1321" => "sửa được hành vi của app, có thể dẫn tới chạy mã lạ"
+            "CWE-502" => "gửi dữ liệu độc để máy chủ chạy mã lạ khi giải mã"
+            "CWE-918" => "mượn máy chủ của bạn để gọi vào mạng nội bộ"
+            "CWE-22" => "đọc được file ngoài thư mục cho phép"
+            "CWE-285" | "CWE-862" | "CWE-863" => "vượt kiểm tra quyền, vào được chỗ cần đăng nhập"
+            "CWE-287" | "CWE-290" | "CWE-306" => "vượt bước đăng nhập hoặc giả làm người khác"
+            "CWE-352" => "lừa người dùng đang đăng nhập gửi yêu cầu ngoài ý muốn"
+            "CWE-601" => "lợi dụng link của app để dẫn người dùng sang trang giả"
+            "CWE-200" | "CWE-201" | "CWE-524" => "xem được dữ liệu không dành cho mình"
+            "CWE-444" | "CWE-113" => "chèn yêu cầu lạ vào kết nối của người khác"
+            "CWE-400" | "CWE-407" | "CWE-674" | "CWE-770" | "CWE-1333" => "gửi yêu cầu đặc biệt làm app treo hoặc sập"
+            _ => ""
+        }
+        if !text.is_empty() { return text }
+    }
+    if v.summary.is_empty() { "xem chi tiết tại https://osv.dev/${v.id}" } else { v.summary.clone() }
+}
+
+/// Điểm EPSS: xác suất lỗ hổng bị khai thác trong 30 ngày tới.
+fn read_epss(json: str) -> Map<str, f64> fails { std.json.Bad } {
+    let out: Map<str, f64> = Map.new()
+    let .Some(rows) = std.json.Cursor.new(json).opt_field("data")? else { return out }
+    while rows.next_elem()? is .Some(r) { out.insert(r.str_or("cve", "")?, std.num.parse_f64(r.str_or("epss", "0")?) ?? 0.0) }
+    out
+}
+
+/// Kết quả tìm bản sạch: nâng lên bản nào, và còn bao nhiêu lỗ hổng chưa ai vá.
+@derive(Eq, Show)
+struct Upgrade { to: Option<str>, unfixed: u64 }
+
+fn how_to_fix(p: Pkg, up: Upgrade) -> str {
+    let .Some(to) = up.to.clone() else { return "chưa có bản vá. Cân nhắc đổi thư viện khác, hoặc tắt chức năng dùng tới nó" }
+    let step = if p.ecosystem == "PyPI" {
+        "pip install ${p.name}==$to, rồi sửa số phiên bản trong file"
+    } else if p.direct {
+        "npm install ${p.name}@$to"
+    } else {
+        "gói này do gói khác kéo vào. Chạy npm audit fix, nếu chưa hết thì thêm \"overrides\": {\"${p.name}\": \"$to\"} vào package.json"
+    }
+    let major = if numbers(to).0 != numbers(p.version).0 { ". Đổi bản chính ${numbers(p.version).0} sang ${numbers(to).0} nên cần test lại app" } else { "" }
+    let rest = if up.unfixed > 0 { ". Còn ${up.unfixed} lỗ hổng chưa có bản vá" } else { "" }
+    "$step$major$rest"
+}
+
+/// Mỗi thư viện là một lỗi, vì chỉ cần một lần nâng cấp để hết mọi CVE của nó.
+fn package_finding(p: Pkg, file: str, vulns: Vec<Vuln>, up: Upgrade, epss: Map<str, f64>) -> Finding {
+    let top = vulns[0].clone()
+    let worst = top.severity
+    let score = epss.lookup(top.id) ?? 0.0
+    for v in vulns {
+        let s = epss.lookup(v.id) ?? 0.0
+        if v.severity < worst { worst = v.severity }
+        if s > score || (s == score && v.severity < top.severity) {
+            top = v.clone()
+            score = s
+        }
+    }
+    let percent = (score * 100.0).to_u64()
+    let chance = if percent >= 1 { ", khả năng bị khai thác $percent%" } else { "" }
+    let others = if vulns.len() > 1 { " (đáng lo nhất trong ${vulns.len()} lỗ hổng)" } else { "" }
+    Finding {
+        severity: worst,
+        title: "${p.name} ${p.version} có ${vulns.len()} lỗ hổng đã biết",
+        evidence: "$file ghi ${p.name} ${p.version}",
+        exploit: "${top.id}$chance$others: ${harm(top)}",
+        fix: how_to_fix(p, up),
+    }
+}
+
+/// Chỉ số các gói có lỗ hổng, hỏi theo lô 150 gói để không vượt giới hạn dòng lệnh của Windows.
+fn vulnerable(pkgs: Vec<Pkg>) -> Vec<u64> needs { std.sys.Process } fails { Offline, std.sys.IoError, std.json.Bad } {
+    let asks: Vec<Ask> = []
+    let from: u64 = 0
+    while from < pkgs.len() {
+        let to = std.num.min(from + 150, pkgs.len())
+        asks.push(post("https://api.osv.dev/v1/querybatch", std.json.encode(OsvBatch { queries: [query_of(p, p.version) for p in pkgs.slice(from, to)] })))
+        from = to
+    }
+    let hits: Vec<u64> = []
+    let i: u64 = 0
+    for r in send_all(asks, "OSV")? {
+        let results = std.json.Cursor.new(r.body).field("results")?
+        while results.next_elem()? is .Some(x) {
+            if x.opt_field("vulns")?.is_some() { hits.push(i) }
+            i += 1
+        }
+    }
+    if i != pkgs.len() { fail Offline { why: "OSV trả lời thiếu ${pkgs.len() - std.num.min(i, pkgs.len())} gói" } }
+    hits
+}
+
+fn details(pkgs: Vec<Pkg>, versions: Vec<str>) -> Vec<Vec<Vuln>> needs { std.sys.Process } fails { Offline, std.sys.IoError, std.json.Bad } {
+    let asks: Vec<Ask> = []
+    for i in 0..pkgs.len() { asks.push(post("https://api.osv.dev/v1/query", std.json.encode(query_of(pkgs[i], versions[i])))) }
+    let out: Vec<Vec<Vuln>> = []
+    let i: u64 = 0
+    for r in send_all(asks, "OSV")? {
+        out.push(read_vulns(r.body, pkgs[i].name)?)
+        i += 1
+    }
+    out
+}
+
+/// Bước kế tiếp trên đường tới bản sạch: bản vá xa nhất trong các bản vá gần nhất.
+fn step(vulns: Vec<Vuln>, version: str) -> Upgrade {
+    let to: Option<str> = .None
+    let unfixed: u64 = 0
+    for v in vulns {
+        match next_fix(v, version) {
+            .None => unfixed += 1
+            .Some(f) => if to.is_none() || newer(f, to.clone() ?? "") { to = .Some(f) }
+        }
+    }
+    Upgrade { to, unfixed }
+}
+
+/// Nâng lên một bản có thể dính lỗ hổng mới hơn, nên hỏi lại OSV tới khi sạch, tối đa 5 vòng.
+fn safe_versions(pkgs: Vec<Pkg>, first: Vec<Vec<Vuln>>) -> Vec<Upgrade> needs { std.sys.Process } fails { Offline, std.sys.IoError, std.json.Bad } {
+    let ups: Vec<Upgrade> = []
+    let pending: Vec<u64> = []
+    for i in 0..pkgs.len() {
+        ups.push(step(first[i], pkgs[i].version))
+        if ups[i].to.is_some() { pending.push(i) }
+    }
+    for _ in 0..5 {
+        if pending.is_empty() { break }
+        let versions = [ups[i].to.clone() ?? "" for i in pending]
+        let answers = details([pkgs[i].clone() for i in pending], versions)?
+        let moved: Vec<u64> = []
+        for k in 0..pending.len() {
+            let i = pending[k]
+            let next = step(answers[k], versions[k])
+            ups[i].unfixed = next.unfixed
+            if next.to.is_some() {
+                ups[i].to = next.to.clone()
+                moved.push(i)
+            }
+        }
+        pending = moved
+    }
+    ups
+}
+
+fn epss_of(vulns: Vec<Vec<Vuln>>) -> Map<str, f64> needs { std.sys.Process } fails { std.sys.IoError } {
+    let ids: Vec<str> = []
+    for list in vulns { for v in list { if v.id.starts_with("CVE-") && !ids.contains(v.id) { ids.push(v.id.clone()) } } }
+    let asks: Vec<Ask> = []
+    let from: u64 = 0
+    while from < ids.len() {
+        let to = std.num.min(from + 100, ids.len())
+        asks.push(Ask { url: "https://api.first.org/data/v1/epss?limit=100&cve=${std.text.join(ids.slice(from, to), ",")}" })
+        from = to
+    }
+    let out: Map<str, f64> = Map.new()
+    // Thiếu điểm EPSS thì báo cáo vẫn đúng, chỉ mất phần trăm.
+    for r in send(asks)? {
+        let scores = read_epss(r.body) catch { _ => continue }
+        scores.for_each { k, v => out.insert(k.clone(), v) }
+    }
+    out
+}
+
+pub fn check_deps(d: Deps) -> Vec<Check> needs { std.sys.Process } fails { std.sys.IoError } {
+    let name = "CVE trong ${d.file} (${d.pkgs.len()} thư viện${if d.dev_skipped > 0 { ", bỏ qua ${d.dev_skipped} gói chỉ dùng khi dev" } else { "" }})"
+    let out: Vec<Check> = []
+    if !d.vague.is_empty() { out.push(unknown("thư viện không ghi rõ phiên bản", "${std.text.join(d.vague, ", ")}. Chạy pip freeze > ${d.file} để ghi phiên bản")) }
+    if d.pkgs.is_empty() { return move out }
+    let main = try {
+        let hit = [d.pkgs[i].clone() for i in vulnerable(d.pkgs)?]
+        let vulns = details(hit, [p.version.clone() for p in hit])?
+        let ups = safe_versions(hit, vulns)?
+        let epss = epss_of(vulns)?
+        let found: Vec<Finding> = []
+        for i in 0..hit.len() { if !vulns[i].is_empty() { found.push(package_finding(hit[i], d.file, vulns[i], ups[i], epss)) } }
+        done(name, found)
+    } catch {
+        Offline { why } => unknown(name, why)
+        std.json.Bad { .. } => unknown(name, "OSV trả về dữ liệu lạ")
+        e => fail e
+    }
+    out.push(main)
+    out
+}
+
+priv fn vuln(id: str, severity: Severity, fixes: Vec<str>) -> Vuln { Vuln { id: id.clone(), summary: "s", severity, cwes: [], fixes: fixes.clone() } }
+
+test "versions compare by number, not by text" {
+    assert newer("14.2.25", "14.2.9") && newer("15.0.0", "14.99.99") && !newer("1.2.3", "1.2.3")
+    assert numbers("4.2") == (4, 2, 0) && numbers("15.0.0-canary.180") == (15, 0, 0)
+}
+
+test "picks the nearest fix above, then the furthest of those" {
+    let a = vuln("CVE-1", .High, ["13.5.9", "14.2.25", "15.2.3"])
+    let b = vuln("CVE-2", .Low, ["15.1.0"])
+    assert next_fix(a, "14.1.0") == .Some("14.2.25")
+    assert step([a, b], "14.1.0") == Upgrade { to: .Some("15.1.0"), unfixed: 0 }
+    assert step([vuln("CVE-3", .High, [])], "1.0.0") == Upgrade { to: .None, unfixed: 1 }
+}
+
+test "reads OSV and merges the PYSEC twin into the GHSA record" {
+    let json = r#"{"vulns":[
+        {"id":"PYSEC-1","aliases":["CVE-2023-1"],"affected":[{"package":{"name":"django","ecosystem":"PyPI"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"4.2.1"}]}]}]},
+        {"id":"GHSA-x","aliases":["CVE-2023-1"],"summary":"SQL injection","database_specific":{"severity":"CRITICAL","cwe_ids":["CWE-89"]},
+         "affected":[{"package":{"name":"Django","ecosystem":"PyPI"},"ranges":[{"type":"GIT","events":[{"fixed":"abcdef"}]},{"type":"ECOSYSTEM","events":[{"introduced":"4.0"},{"fixed":"4.2.1"}]}]},
+                     {"package":{"name":"other","ecosystem":"PyPI"},"ranges":[{"type":"ECOSYSTEM","events":[{"fixed":"9.9.9"}]}]}]}]}"#
+    let v = read_vulns(json, "django")?
+    assert v.len() == 1 && v[0].id == "CVE-2023-1" && v[0].severity == .Critical && v[0].fixes == ["4.2.1"]
+    assert harm(v[0]).contains("SQL")
+    assert read_vulns("{}", "django")?.is_empty()
+}
+
+test "one package is one finding, led by the most exploited CVE" {
+    let p = Pkg { ecosystem: "npm", name: "next", version: "14.1.0", direct: true }
+    let epss: Map<str, f64> = Map.new()
+    epss.insert("CVE-B", 0.991)
+    let f = package_finding(p, "package-lock.json", [vuln("CVE-A", .Critical, []), vuln("CVE-B", .Medium, [])], Upgrade { to: .Some("15.5.29"), unfixed: 0 }, epss)
+    assert f.severity == .Critical && f.exploit.starts_with("CVE-B, khả năng bị khai thác 99%")
+    assert f.fix == "npm install next@15.5.29. Đổi bản chính 14 sang 15 nên cần test lại app"
+}
+
+test "fix advice for transitive, Python and unpatched packages" {
+    let up = Upgrade { to: .Some("4.18.1"), unfixed: 2 }
+    assert how_to_fix(Pkg { ecosystem: "npm", name: "lodash", version: "4.17.20", direct: false }, up).contains("overrides")
+    assert how_to_fix(Pkg { ecosystem: "PyPI", name: "django", version: "4.2.0", direct: true }, up) == "pip install django==4.18.1, rồi sửa số phiên bản trong file. Còn 2 lỗ hổng chưa có bản vá"
+    assert how_to_fix(Pkg { ecosystem: "npm", name: "x", version: "1.0.0", direct: true }, Upgrade { to: .None, unfixed: 1 }).contains("chưa có bản vá")
+}
+
+test "reads EPSS scores" { assert read_epss(r#"{"data":[{"cve":"CVE-1","epss":"0.99026","percentile":"1"}]}"#)?.lookup("CVE-1") == .Some(0.99026) }

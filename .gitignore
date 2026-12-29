@@ -3,4 +3,10 @@ docs/
 .agents/
 skills-lock.json
 __pycache__/
-*.pyc
+*.pyc
+*.exe
+*.pdb
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/config.local.json
+.claude/settings.local.json

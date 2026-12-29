@@ -1,0 +1,47 @@
+namespace vulscan
+
+@derive(std.Json)
+pub struct UiFinding { severity: str, severity_rank: u64, title: str, evidence: str, exploit: str, fix: str }
+
+@derive(std.Json)
+pub struct UiCheck { name: str, status: str, reason: str, findings: Vec<UiFinding> }
+
+@derive(std.Json)
+pub struct UiReport { ok: bool, exit: u64, report_text: str, checks: Vec<UiCheck> }
+
+fn rank(s: Severity) -> u64 {
+    match s { .Critical => 0, .High => 1, .Medium => 2, .Low => 3 }
+}
+
+fn ui_finding(f: Finding) -> UiFinding {
+    UiFinding { severity: f.severity.label(), severity_rank: rank(f.severity), title: f.title.clone(), evidence: f.evidence.clone(), exploit: f.exploit.clone(), fix: f.fix.clone() }
+}
+
+fn ui_check(c: Check) -> UiCheck {
+    match c.outcome {
+        .Done(fs) => UiCheck { name: c.name.clone(), status: "done", reason: "", findings: [ui_finding(f) for f in fs] }
+        .Unknown(why) => UiCheck { name: c.name.clone(), status: "unknown", reason: why.clone(), findings: [] }
+        .Skipped(why) => UiCheck { name: c.name.clone(), status: "skipped", reason: why.clone(), findings: [] }
+    }
+}
+
+/// Giữ nguyên thứ tự quét cho cột trạng thái; trang tự xếp lỗi theo mức độ.
+pub fn to_ui_report(checks: Vec<Check>) -> UiReport {
+    let code = exit_code(checks)
+    UiReport { ok: code == 0, exit: code.to_u64(), report_text: report(checks), checks: [ui_check(c) for c in checks] }
+}
+
+pub fn report_json(checks: Vec<Check>) -> str { std.json.encode(to_ui_report(checks)) }
+
+test "serialises findings, text and exit together" {
+    let f = Finding { severity: .High, title: "CORS", evidence: "e", exploit: "x", fix: "sửa" }
+    let checks: Vec<Check> = [done("cors", [f]), unknown("tls", "timeout"), skipped("ports", "tắt")]
+    let json = report_json(checks)
+    let c = std.json.Cursor.new(json)
+    assert c.field("ok")?.as_bool()? == false && c.field("exit")?.as_u64()? == 1
+    assert c.field("report_text")?.as_str()?.contains("[CAO] CORS")
+    let arr = c.field("checks")?
+    assert arr.index(0)?.field("name")?.as_str()? == "cors"
+    assert arr.index(0)?.field("findings")?.index(0)?.field("severity")?.as_str()? == "CAO"
+    assert arr.index(1)?.field("status")?.as_str()? == "unknown" && arr.index(1)?.field("reason")?.as_str()? == "timeout"
+}
