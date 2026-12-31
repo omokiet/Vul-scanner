@@ -1,0 +1,203 @@
+namespace vulscan
+
+const DAY_NS: i64 = 86_400_000_000_000
+
+/// Giá trị của mọi dòng bắt đầu bằng `label`, mỗi chứng chỉ một dòng.
+fn values(certs: str, label: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in certs.lines() { if line.starts_with(label) { out.push(line[label.len()..].clone().trim()) } }
+    out
+}
+
+/// Số ngày còn lại của chứng chỉ, đọc từ thông tin `curl` in ra. `.None` khi `curl` không cho biết.
+/// Mỗi bản `curl` in chuỗi chứng chỉ theo thứ tự khác nhau, nên tìm chứng chỉ của app là cái không ký cho cái nào.
+fn days_left(certs: str, now: std.time.Timestamp) -> Option<i64> {
+    let subjects = values(certs, "Subject:")
+    let issuers = values(certs, "Issuer:")
+    let ends = values(certs, "Expire Date:")
+    let leaf: u64 = 0
+    for i in 0..subjects.len() { if !issuers.contains(subjects[i]) { leaf = i } }
+    let text = ends.get_cloned(leaf) ?? ""
+    if text.len() < 19 { return .None }
+    let end = std.time.parse_rfc3339("${text[..10]}T${text[11..19]}Z") catch { _ => return .None }
+    .Some((end.ns - now.ns) / DAY_NS)
+}
+
+/// `first` là phản hồi khi còn kiểm tra chứng chỉ, `page` là trang cuối cùng nhận được.
+pub fn judge_cert(t: Target, first: Reply, page: Reply, now: std.time.Timestamp) -> Check {
+    let name = "chứng chỉ HTTPS"
+    if first.code == 60 {
+        return done(name, [Finding {
+            severity: .High,
+            title: "Chứng chỉ HTTPS không hợp lệ",
+            evidence: "${t.host}: ${first.detail}",
+            exploit: "trình duyệt chặn người dùng, và người dùng quen bấm bỏ qua thì dễ bị kẻ đứng giữa giả mạo app",
+            fix: "cấp lại chứng chỉ đúng tên miền ${t.host}, ví dụ bằng Let's Encrypt",
+        }])
+    }
+    if first.problem() is .Some(why) && first.code != 0 { return unknown(name, why) }
+    if !page.url.starts_with("https://") {
+        if t.local { return skipped(name, "app chạy trên máy này không dùng HTTPS") }
+        return done(name, [Finding {
+            severity: .High,
+            title: "App không dùng HTTPS",
+            evidence: "${page.url} trả lời bằng http và không chuyển sang https",
+            exploit: "ai cùng mạng Wi-Fi cũng đọc được mật khẩu và cookie của người dùng",
+            fix: "bật HTTPS và chuyển hướng mọi địa chỉ http sang https",
+        }])
+    }
+    let .Some(days) = days_left(first.certs, now) else { return done("$name (không đọc được ngày hết hạn)", []) }
+    if days >= 15 { return done("$name (còn $days ngày)", []) }
+    done(name, [Finding {
+        severity: .Medium,
+        title: "Chứng chỉ HTTPS sắp hết hạn",
+        evidence: "${t.host} còn $days ngày",
+        exploit: "hết hạn thì trình duyệt chặn toàn bộ người dùng",
+        fix: "gia hạn chứng chỉ và bật tự động gia hạn",
+    }])
+}
+
+fn is_ip(host: str) -> bool { host.starts_with("[") || (try std.sys.IpAddr.parse(host)).is_ok() }
+
+/// Lời chào TLS chỉ đề nghị tối đa TLS 1.1. Máy chủ tốt sẽ từ chối.
+fn old_hello(host: str) -> std.bytes.Bytes {
+    let ext = std.bytes.Bytes.new()
+    if !is_ip(host) {
+        let n = host.len().to_u16()
+        ext.push_u16_be(0)
+        ext.push_u16_be(n + 5)
+        ext.push_u16_be(n + 3)
+        ext.push_byte(0)
+        ext.push_u16_be(n)
+        ext.push_str(host)
+    }
+    ext.push_bytes(b"\x00\x0a\x00\x08\x00\x06\x00\x1d\x00\x17\x00\x18")
+    ext.push_bytes(b"\x00\x0b\x00\x02\x01\x00")
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x03\x02")
+    body.push_str("vulscan-old-tls-probe-0123456789")
+    body.push_byte(0)
+    body.push_bytes(b"\x00\x0e\xc0\x13\xc0\x14\xc0\x09\xc0\x0a\x00\x2f\x00\x35\x00\x0a")
+    body.push_bytes(b"\x01\x00")
+    body.push_u16_be(ext.len().to_u16())
+    body.push_bytes(ext.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x16\x03\x01")
+    out.push_u16_be((body.len() + 4).to_u16())
+    out.push_byte(1)
+    out.push_u24_be(body.len().to_u32())
+    out.push_bytes(body.view_of())
+    out
+}
+
+fn dial(host: str, port: u16, seconds: i64) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let name = host.replace("[", "").replace("]", "")
+    let ips = std.sys.Dns.resolve(name) catch { _ => [] }
+    for ip in ips {
+        let addr = std.sys.SocketAddr.parse_ip(ip, port) catch { _ => continue }
+        if (try std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: seconds, nsec: 0 }))) is .Ok(fd) { return fd }
+    }
+    fail std.sys.IoError { path: host.clone(), kind: .NotFound }
+}
+
+/// Máy chủ có nhận TLS 1.1 trở xuống không. `.None` khi không hỏi được.
+fn accepts_old_tls(host: str, port: u16) -> Option<bool> needs { std.sys.Net, std.sys.Dns, std.tasks.Tasks } {
+    try {
+        let fd = dial(host, port, 5)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, old_hello(host).view_of())?
+        let rx = with_timeout(std.time.millis(5_000)) {
+            let read = std.bytes.Bytes.new()
+            while read.len() < 6 && std.sys.Net.recv(fd, mut read)? > 0 {}
+            read
+        }
+        // 0x16 rồi 0x02 là ServerHello, tức máy chủ đồng ý. Đóng kết nối hoặc gửi cảnh báo là từ chối.
+        let got = rx.view_of()
+        .Some(got.len() >= 6 && got[0] == 0x16 && got[5] == 0x02)
+    } catch { _ => .None }
+}
+
+pub fn check_old_tls(host: str, port: u16) -> Check needs { std.sys.Net, std.sys.Dns, std.tasks.Tasks } {
+    match accepts_old_tls(host, port) {
+        .None => unknown("TLS cũ", "không mở được kết nối thử")
+        .Some(false) => done("TLS cũ", [])
+        .Some(true) => done("TLS cũ", [Finding {
+            severity: .Medium,
+            title: "Máy chủ còn nhận TLS 1.0 hoặc 1.1",
+            evidence: "$host:$port đồng ý kết nối khi chỉ được đề nghị TLS 1.1",
+            exploit: "kẻ đứng giữa ép kết nối xuống chuẩn mã hóa cũ đã có cách tấn công",
+            fix: "chỉ bật TLS 1.2 và 1.3 trong cấu hình máy chủ",
+        }])
+    }
+}
+
+const DB_PORTS: [u16; 6] = [3306, 5432, 6379, 27017, 9200, 2375]
+
+fn port_owner(p: u16) -> str {
+    match p {
+        3306 => "MySQL"
+        5432 => "PostgreSQL"
+        6379 => "Redis"
+        27017 => "MongoDB"
+        9200 => "Elasticsearch"
+        _ => "Docker API"
+    }
+}
+
+pub fn check_ports(host: str) -> Check needs { std.sys.Net, std.sys.Dns, std.tasks.Tasks } {
+    let open = std.tasks.par_map(DB_PORTS, { p =>
+        match (try dial(host, p, 3)) {
+            .Ok(fd) => { std.sys.Net.close_quiet(move fd); true }
+            .Err(_) => false
+        }
+    })
+    let found: Vec<Finding> = []
+    for i in 0..DB_PORTS.len() {
+        if !open[i] { continue }
+        let p = DB_PORTS[i]
+        found.push(Finding {
+            severity: .High,
+            title: "Cổng ${port_owner(p)} mở ra Internet",
+            evidence: "$host:$p nhận kết nối",
+            exploit: "bất kỳ ai cũng dò mật khẩu được, và nhiều bản cài mặc định không có mật khẩu",
+            fix: "chặn cổng $p bằng tường lửa hoặc cho dịch vụ chỉ nghe ở 127.0.0.1. Với Docker, đổi \"$p:$p\" thành \"127.0.0.1:$p:$p\"",
+        })
+    }
+    done("cổng database", found)
+}
+
+priv fn at(text: str) -> std.time.Timestamp { std.time.parse_rfc3339(text) ?? std.time.Timestamp { ns: 0 } }
+
+const LEAF: str = "Subject:CN=a.vn\nIssuer:CN=R2\nStart Date:2026-11-24 23:48:34 GMT\nExpire Date:2027-02-22 23:53:08 GMT\n"
+const MIDDLE: str = "Subject:CN=R2\nIssuer:CN=Root\nExpire Date:2030-01-01 00:00:00 GMT\n"
+
+priv fn tls_page(url: str, code: u64) -> Reply {
+    Reply { code, status: 200, url: url.clone(), detail: "lỗi mẫu", certs: "$LEAF$MIDDLE", headers: "", body: "" }
+}
+
+test "certificate dates" {
+    let t = Target.parse("https://a.vn")?
+    let ok = tls_page("https://a.vn/", 0)
+    let now = at("2027-02-12T00:00:00Z")
+    assert days_left("$LEAF$MIDDLE", now) == .Some(10) && days_left("$MIDDLE$LEAF", now) == .Some(10)
+    assert days_left("", now) == .None
+    assert findings_of([judge_cert(t, ok, ok, at("2026-12-29T00:00:00Z"))]).is_empty()
+    assert findings_of([judge_cert(t, ok, ok, at("2027-02-12T00:00:00Z"))])[0].severity == .Medium
+    assert findings_of([judge_cert(t, tls_page("https://a.vn/", 60), ok, at("2026-12-29T00:00:00Z"))])[0].severity == .High
+    assert judge_cert(t, tls_page("https://a.vn/", 7), ok, at("2026-12-29T00:00:00Z")).outcome is .Unknown(_)
+}
+
+test "plain http is a problem in public, not on localhost" {
+    let now = at("2026-12-29T00:00:00Z")
+    let public = tls_page("http://a.vn/", 0)
+    let local = tls_page("http://localhost:3000/", 0)
+    assert findings_of([judge_cert(Target.parse("http://a.vn")?, public, public, now)]).len() == 1
+    assert judge_cert(Target.parse("localhost:3000")?, local, local, now).outcome is .Skipped(_)
+}
+
+test "the old hello is a well-formed record" {
+    let h = old_hello("a.vn")
+    let v = h.view_of()
+    assert v[0] == 0x16 && v.len() == 5 + v[3].to_u64() * 256 + v[4].to_u64()
+    assert old_hello("1.2.3.4").len() + 13 == h.len()
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "vulscan"
+    version: "1.0.0"
+    src: "src"
+    entry: "vulscan.main"
+    toolchain: "0.0.26"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+}

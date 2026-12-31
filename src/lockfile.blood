@@ -1,0 +1,104 @@
+namespace vulscan
+
+@derive(Eq, Hash, Show)
+pub struct Pkg { ecosystem: str, name: str, version: str, direct: bool }
+
+/// `vague` là các dòng không ghi rõ phiên bản, nên không tra được.
+pub struct Deps { file: str, pkgs: Vec<Pkg>, dev_skipped: u64, vague: Vec<str> }
+
+pub struct BadFile { why: str }
+
+fn read_npm(text: str, mut out: Deps) fails { std.json.Bad, std.Malformed, BadFile } {
+    let root = std.json.Cursor.new(text)
+    let .Some(members) = root.opt_field("packages")? else {
+        fail BadFile { why: "đây là package-lock.json đời cũ. Chạy lại npm install bằng npm 7 trở lên" }
+    }
+    let direct: Set<str> = Set.new()
+    if members.opt_field("")? is .Some(top) {
+        if top.opt_field("dependencies")? is .Some(names) {
+            let it = names
+            while it.next_field()? is .Some(d) { let _ = direct.insert(std.bytes.to_str(d.key_raw)?) }
+        }
+    }
+    while members.next_field()? is .Some(f) {
+        let key = std.bytes.to_str(f.key_raw)?
+        // Khóa không có node_modules là chính dự án hoặc một workspace của nó.
+        if !key.contains("node_modules/") || f.value.bool_or("link", false)? { continue }
+        if f.value.bool_or("dev", false)? {
+            out.dev_skipped += 1
+            continue
+        }
+        let parts = key.split("node_modules/")
+        let folder = parts[parts.len() - 1].clone()
+        let version = f.value.str_or("version", "")?
+        if version.is_empty() { continue }
+        let top_level = parts.len() == 2 && direct.contains(folder)
+        let p = Pkg { ecosystem: "npm", name: f.value.str_or("name", folder)?, version, direct: top_level }
+        if !out.pkgs.contains(p) { out.pkgs.push(p) }
+    }
+}
+
+fn read_pip(text: str, mut out: Deps) {
+    for raw in text.lines() {
+        let line = raw.split("#")[0].split(";")[0].split(" --hash")[0].replace("\\", "").trim()
+        if line.is_empty() || line.starts_with("-") { continue }
+        let at = line.find("==") catch { NotFound => { out.vague.push(line); continue } }
+        let name = line[..at].clone().split("[")[0].trim()
+        let version = line[at + 2..].clone().replace("=", "").trim()
+        if version.contains("*") || version.contains(",") { out.vague.push(line); continue }
+        // PyPI coi A_b, a.b và a-b là một gói.
+        let p = Pkg { ecosystem: "PyPI", name: std.text.lower(name).replace("_", "-").replace(".", "-"), version, direct: true }
+        if !out.pkgs.contains(p) { out.pkgs.push(p) }
+    }
+}
+
+pub fn read_deps(path: str, text: str) -> Deps fails { BadFile } {
+    let parts = path.replace("\\", "/").split("/")
+    let file = parts[parts.len() - 1].clone()
+    let out = Deps { file: file.clone(), pkgs: [], dev_skipped: 0, vague: [] }
+    if file == "package.json" { fail BadFile { why: "package.json không ghi phiên bản chính xác, hãy đưa package-lock.json" } }
+    if file == "yarn.lock" || file == "pnpm-lock.yaml" { fail BadFile { why: "chưa hỗ trợ $file. Tạo package-lock.json bằng: npm install --package-lock-only" } }
+    if file.ends_with(".json") {
+        read_npm(text, mut out) catch {
+            BadFile { why } => fail BadFile { why }
+            _ => fail BadFile { why: "$file không phải package-lock.json hợp lệ" }
+        }
+    } else if file.ends_with(".txt") {
+        read_pip(text, mut out)
+    } else {
+        fail BadFile { why: "chỉ đọc được package-lock.json và requirements.txt" }
+    }
+    out
+}
+
+test "npm: direct, nested, scoped, dev, link and alias" {
+    let text = r#"{"lockfileVersion":3,"packages":{
+        "":{"name":"demo","version":"1.0.0","dependencies":{"next":"^14"}},
+        "node_modules/next":{"version":"14.1.0"},
+        "node_modules/next/node_modules/@x/b":{"version":"2.0.0"},
+        "node_modules/vite":{"version":"5.0.0","dev":true},
+        "node_modules/mine":{"resolved":"packages/mine","link":true},
+        "node_modules/alias":{"name":"real","version":"3.0.0"},
+        "packages/mine":{"version":"0.0.1"}}}"#
+    let d = read_deps("C:\\app\\package-lock.json", text)?
+    assert d.file == "package-lock.json" && d.dev_skipped == 1
+    assert d.pkgs == [
+        Pkg { ecosystem: "npm", name: "next", version: "14.1.0", direct: true },
+        Pkg { ecosystem: "npm", name: "@x/b", version: "2.0.0", direct: false },
+        Pkg { ecosystem: "npm", name: "real", version: "3.0.0", direct: false },
+    ]
+}
+
+test "pip: pins, extras, markers, hashes and unpinned lines" {
+    let d = read_deps("requirements.txt", "# web\nDjango==4.2.0  # chính\nuvicorn[standard]==0.30.0 ; python_version > '3.8'\nflask\nrequests>=2\n-r base.txt\nJinja2==3.1.0 \\\n    --hash=sha256:abc\nnumpy==1.*\n")?
+    assert [p.name.clone() for p in d.pkgs] == ["django", "uvicorn", "jinja2"]
+    assert d.pkgs[1].version == "0.30.0"
+    assert d.vague == ["flask", "requests>=2", "numpy==1.*"]
+}
+
+test "unsupported files explain what to do" {
+    assert (try read_deps("package.json", "{}")).is_err()
+    assert (try read_deps("yarn.lock", "")).is_err()
+    assert (try read_deps("package-lock.json", "{\"dependencies\":{}}")).is_err()
+    assert (try read_deps("package-lock.json", "không phải json")).is_err()
+}

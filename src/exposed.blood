@@ -1,0 +1,133 @@
+namespace vulscan
+
+@derive(Copy, Eq)
+enum Shape { Env, Git, Sql, Sqlite, PhpInfo }
+
+struct Leak { path: str, shape: Shape }
+
+pub fn leaks() -> Vec<Leak> {
+    [
+        Leak { path: ".env", shape: .Env },
+        Leak { path: ".env.local", shape: .Env },
+        Leak { path: ".env.production", shape: .Env },
+        Leak { path: ".git/HEAD", shape: .Git },
+        Leak { path: "backup.sql", shape: .Sql },
+        Leak { path: "dump.sql", shape: .Sql },
+        Leak { path: "database.sql", shape: .Sql },
+        Leak { path: "db.sqlite3", shape: .Sqlite },
+        Leak { path: "phpinfo.php", shape: .PhpInfo },
+    ]
+}
+
+/// Chỉ xin 64 KB đầu: đủ để nhận dạng, không tải cả bản sao lưu. Máy chủ không hiểu `-r` thì dừng ở 20 MB.
+pub fn leak_asks(base: str) -> Vec<Ask> { [Ask { url: "$base${l.path}", extra: ["-r", "0-65535", "--max-filesize", "20000000"] } for l in leaks()] }
+
+fn is_env_name(s: str) -> bool {
+    if s.len() < 2 || !std.text.is_ascii_upper(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(std.text.is_ascii_upper(b) || std.text.is_ascii_digit(b) || b == '_') { return false }
+    }
+    true
+}
+
+/// Tên các biến trong một file `.env`. Rỗng nghĩa là nội dung không phải file `.env`.
+fn env_names(body: str) -> Vec<str> {
+    let names: Vec<str> = []
+    if body.trim().starts_with("<") { return names }
+    for line in body.lines() {
+        let text = line.trim()
+        let at = text.find("=") catch { NotFound => continue }
+        let name = text[..at].clone()
+        let bare = name.strip_prefix("export ") ?? name
+        if is_env_name(bare) { names.push(bare) }
+    }
+    names
+}
+
+/// App React hay Vue trả 200 kèm trang chủ cho mọi đường dẫn, nên phải nhìn nội dung chứ không tin mã 200.
+fn looks_like(shape: Shape, body: str) -> bool {
+    match shape {
+        .Env => !env_names(body).is_empty()
+        .Git => body.starts_with("ref: refs/")
+        .Sql => !body.trim().starts_with("<") && (body.contains("CREATE TABLE") || body.contains("INSERT INTO"))
+        .Sqlite => body.starts_with("SQLite format 3")
+        .PhpInfo => body.contains("phpinfo()") && body.contains("PHP Version")
+    }
+}
+
+fn leak_finding(l: Leak, r: Reply) -> Finding {
+    match l.shape {
+        .Env => Finding {
+            severity: .Critical,
+            title: "File ${l.path} bị lộ",
+            evidence: "${r.url} trả về các biến: ${std.text.join(env_names(r.body), ", ")}",
+            exploit: "ai cũng đọc được mật khẩu và API key trong file, rồi dùng chúng để vào hệ thống của bạn",
+            fix: "đưa file ra khỏi thư mục công khai, chặn các đường dẫn bắt đầu bằng dấu chấm ở máy chủ, và đổi mọi key đã lộ",
+        }
+        .Git => Finding {
+            severity: .Critical,
+            title: "Thư mục .git bị lộ",
+            evidence: "${r.url} trả về nội dung thật của Git",
+            exploit: "tải về được toàn bộ mã nguồn và lịch sử commit, gồm cả key từng lỡ commit",
+            fix: "chỉ deploy thư mục build, hoặc chặn đường dẫn /.git ở máy chủ",
+        }
+        .Sql | .Sqlite => Finding {
+            severity: .Critical,
+            title: "File database ${l.path} bị lộ",
+            evidence: "${r.url} trả về nội dung database",
+            exploit: "tải về được dữ liệu người dùng",
+            fix: "xóa file khỏi thư mục công khai. Nếu trong đó có mật khẩu thì buộc người dùng đổi mật khẩu",
+        }
+        .PhpInfo => Finding {
+            severity: .Medium,
+            title: "Trang phpinfo bị lộ",
+            evidence: "${r.url} hiện cấu hình PHP",
+            exploit: "kẻ tấn công biết phiên bản, đường dẫn và biến môi trường của máy chủ",
+            fix: "xóa file ${l.path}",
+        }
+    }
+}
+
+/// `replies` theo đúng thứ tự của `leaks()`.
+pub fn judge_leaks(replies: [Reply]) -> Check {
+    let name = "file lộ"
+    let all = leaks()
+    let found: Vec<Finding> = []
+    let failed: u64 = 0
+    for i in 0..replies.len() {
+        let r = replies[i].clone()
+        if r.code != 0 { failed += 1 }
+        if r.code == 0 && (r.status == 200 || r.status == 206) && looks_like(all[i].shape, r.body) { found.push(leak_finding(all[i], r)) }
+    }
+    if found.is_empty() && failed > 0 { return unknown(name, "$failed trong ${replies.len()} đường dẫn không trả lời") }
+    done(name, found)
+}
+
+priv fn sample(status: u64, body: str) -> Vec<Reply> {
+    [Reply.parse(0, "HTTP/1.1 $status X\r\n\r\n$body", "$status\nhttps://a.vn/x\n") for _ in leaks()]
+}
+
+test "an SPA that answers 200 to everything leaks nothing" {
+    let c = judge_leaks(sample(200, "<!doctype html><div id=root></div><script>A=1</script>"))
+    assert c.outcome is .Done(f) && f.is_empty()
+}
+
+test "a leaked .env is reported by variable names, never values" {
+    let all = findings_of([judge_leaks(sample(200, "# cấu hình\nDB_PASSWORD=bi-mat-123\nexport API_KEY=xyz\n"))])
+    assert all.len() == 3 && all[0].severity == .Critical
+    assert all[0].evidence.contains("DB_PASSWORD, API_KEY")
+    assert !all[0].text().contains("bi-mat-123")
+}
+
+test "recognises git, sql, sqlite and phpinfo" {
+    assert looks_like(.Git, "ref: refs/heads/main\n") && !looks_like(.Git, "<html>ref: refs/</html>")
+    assert looks_like(.Sql, "-- dump\nCREATE TABLE users (id int);") && !looks_like(.Sql, "<p>CREATE TABLE</p>")
+    assert looks_like(.Sqlite, "SQLite format 3") && looks_like(.PhpInfo, "<title>phpinfo()</title> PHP Version 8.1")
+    assert !looks_like(.Env, "") && !looks_like(.Env, "Not found") && !looks_like(.Env, "{\"a\"=1}")
+}
+
+test "missing files are clean, silence is not" {
+    assert judge_leaks(sample(404, "không có")).outcome is .Done(_)
+    assert judge_leaks([Reply.parse(28, "", "000\nx\n") for _ in leaks()]).outcome is .Unknown(_)
+}

@@ -1,0 +1,329 @@
+namespace vulscan
+
+/// Trang web cục bộ, phục vụ ở GET /. Tĩnh; mọi phần động chạy bằng JS gọi POST /api/scan.
+pub const PAGE: str = r##"<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vulscan — phiếu kết quả kiểm tra</title>
+<style>
+  :root{
+    --ink:#13233a; --ink-2:#2f4a6b; --mut:#5d6b7e; --faint:#596575;
+    --line:#e2e7ee; --line-2:#eef1f4; --paper:#ffffff; --bg:#e9edf2;
+    --hi:#b3261e; --hi-bg:#fcecea; --md:#946106; --md-bg:#fdf4e3;
+    --lo:#2f6f9e; --lo-bg:#eaf2f8; --ok:#1d6b3b; --ok-bg:#edf7f0;
+    --unk:#7a5b00; --unk-bg:#fbf0d6; --accent:#13233a;
+  }
+  *{margin:0;box-sizing:border-box}
+  body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5;
+    -webkit-font-smoothing:antialiased;padding:28px 20px;display:flex;justify-content:center}
+  .num,.mono{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace}
+  .sheet{width:100%;max-width:1040px;background:var(--paper);border:1px solid var(--line);
+    border-top:6px solid var(--ink);box-shadow:0 1px 2px rgba(19,35,58,.06),0 12px 32px rgba(19,35,58,.07)}
+  /* header strip */
+  header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:22px 30px;border-bottom:2px solid var(--ink)}
+  .brand{font-weight:700;font-size:22px;letter-spacing:.3px}
+  .brand b{color:var(--lo)}
+  .doc{font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--mut);font-weight:600}
+  .ident{margin-left:auto;text-align:right;font-size:12px;color:var(--mut);line-height:1.6;display:none}
+  .ident.show{display:block}
+  .ident .mono{color:var(--ink);overflow-wrap:anywhere}
+  #headActions{display:none;margin-left:14px;gap:8px;flex-wrap:wrap}
+  #headActions.show{display:inline-flex}
+  /* buttons */
+  .btn{font:inherit;font-weight:600;font-size:14px;border-radius:4px;border:1px solid var(--ink);
+    background:var(--ink);color:#fff;padding:11px 18px;cursor:pointer;display:inline-flex;align-items:center;gap:8px;transition:.12s}
+  .btn:hover{background:#1d3357}
+  .btn:focus-visible{outline:3px solid #9cc3e6;outline-offset:2px}
+  .btn.ghost{background:#fff;color:var(--ink-2);border-color:#cdd6e1}
+  .btn.ghost:hover{background:var(--line-2)}
+  .btn:disabled{opacity:.5;cursor:default}
+  /* form */
+  form{padding:24px 30px;display:grid;gap:18px}
+  .field label{display:block;font-size:13px;font-weight:600;color:var(--ink-2);margin-bottom:7px}
+  .field .hint{font-weight:400;color:var(--faint)}
+  input[type=text]{width:100%;font:inherit;font-size:15px;padding:12px 14px;border:1px solid #cdd6e1;border-radius:5px;color:var(--ink)}
+  input[type=text]:focus{outline:none;border-color:var(--lo);box-shadow:0 0 0 3px var(--lo-bg)}
+  .drop{border:1.5px dashed #c3cdda;border-radius:6px;padding:16px 16px;display:flex;align-items:center;gap:12px;
+    font-size:14px;color:var(--mut);background:#fafbfd;cursor:pointer}
+  .drop.over{border-color:var(--lo);background:var(--lo-bg)}
+  .drop .fn{color:var(--ink);font-weight:600}
+  .drop input{display:none}
+  .opts{display:flex;align-items:center;gap:20px;flex-wrap:wrap;font-size:14px;color:var(--ink-2)}
+  .opts label{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+  .row-actions{display:flex;align-items:center;gap:14px}
+  .note{font-size:12.5px;color:var(--faint)}
+  /* summary pills */
+  .results{display:none}
+  .results.show{display:block}
+  .sum{display:flex;gap:10px;flex-wrap:wrap;padding:18px 30px 4px}
+  .pill{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace;font-size:13px;padding:7px 13px;border-radius:4px;border:1px solid}
+  .pill.bad{color:var(--hi);border-color:#f0b4ae;background:var(--hi-bg)}
+  .pill.warn{color:var(--md);border-color:#eccf92;background:var(--md-bg)}
+  .pill.unk{color:var(--unk);border-color:#e6cf8f;background:var(--unk-bg)}
+  .pill.good{color:var(--ok);border-color:#bfe0cb;background:var(--ok-bg)}
+  /* table */
+  .tbl{padding:12px 30px 26px}
+  .caption{font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:var(--faint);font-weight:600;margin:22px 0 4px}
+  table{width:100%;border-collapse:collapse}
+  th{text-align:left;font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--faint);font-weight:600;
+    padding:10px 12px;border-bottom:2px solid var(--line)}
+  td{padding:15px 12px;border-bottom:1px solid var(--line-2);vertical-align:top;font-size:15px}
+  td.cat{font-weight:600;width:30%}
+  td.res .sub{display:block;font-size:13px;color:var(--mut);margin-top:5px}
+  td.res .sub b{color:var(--ink-2);font-weight:600}
+  td.safe{font-size:13.5px;color:var(--mut);width:26%}
+  td.flagcell{width:140px;white-space:nowrap}
+  .flag{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace;font-weight:500;font-size:13px;padding:4px 10px;border-radius:4px;display:inline-block}
+  .f0{background:var(--hi-bg);color:var(--hi)} .f1{background:var(--hi-bg);color:var(--hi)}
+  .f2{background:var(--md-bg);color:var(--md)} .f3{background:var(--lo-bg);color:var(--lo)}
+  .fok{background:var(--ok-bg);color:var(--ok)} .funk{background:var(--unk-bg);color:var(--unk)}
+  .fskip{background:var(--line-2);color:var(--faint)}
+  tr.clean td{border-bottom:1px solid var(--line-2)}
+  /* status */
+  .status{padding:40px 30px;text-align:center;color:var(--mut);display:none}
+  .status.show{display:block}
+  .spin{width:30px;height:30px;border:3px solid var(--line);border-top-color:var(--ink);border-radius:50%;
+    margin:0 auto 14px;animation:sp 1s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .err{color:var(--hi)}
+  .foot{padding:16px 30px;border-top:1px solid var(--line);font-size:12px;color:var(--faint)}
+  @media(max-width:720px){
+    body{padding:14px 10px}
+    header,form,.sum,.tbl,.foot{padding-left:18px;padding-right:18px}
+    .ident{text-align:left}
+    td.cat,td.safe,td.flagcell{width:auto}
+    table,thead,tbody,th,td,tr{display:block}
+    thead{display:none}
+    tr{border-bottom:1px solid var(--line);padding:10px 0}
+    td{border:none;padding:4px 0}
+    td.flagcell{margin-top:6px}
+  }
+</style>
+</head>
+<body>
+<main class="sheet">
+  <header>
+    <div class="brand">Vul<b>scan</b></div>
+    <div class="doc">Phiếu kết quả kiểm tra</div>
+    <div class="ident" id="ident"></div>
+    <div id="headActions">
+      <button class="btn ghost" id="downloadTop" type="button">Tải báo cáo</button>
+      <button class="btn" id="copyTop" type="button">Chép cho AI</button>
+    </div>
+  </header>
+
+  <form id="form">
+    <div class="field">
+      <label for="url">Địa chỉ app <span class="hint">— app đã deploy, hoặc localhost khi đang code</span></label>
+      <input type="text" id="url" name="url" placeholder="https://app-cua-ban.com  hoặc  localhost:3000" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label>File phiên bản <span class="hint">— package-lock.json hoặc requirements.txt (không bắt buộc)</span></label>
+      <label class="drop" id="drop">
+        <span id="dropText">Kéo thả vào đây, hoặc bấm để chọn file</span>
+        <input type="file" id="file" accept=".json,.txt">
+      </label>
+    </div>
+    <div class="opts">
+      <label><input type="checkbox" id="ports"> Kiểm tra cổng database <span class="note">(chỉ khi bạn tự thuê máy chủ)</span></label>
+    </div>
+    <div class="row-actions">
+      <button class="btn" id="scan" type="submit">Quét</button>
+      <span class="note">Chỉ quét app của bạn. Công cụ chỉ gửi yêu cầu đọc (GET), không sửa gì trên app.</span>
+    </div>
+  </form>
+
+  <div class="status" id="status"><div class="spin"></div><div id="statusText">Đang quét…</div></div>
+
+  <section class="results" id="results">
+    <div class="sum" id="sum"></div>
+    <div class="tbl" id="tbl"></div>
+  </section>
+
+  <div class="foot">Dữ liệu CVE từ osv.dev; khả năng khai thác từ first.org. Địa chỉ và nội dung app không được gửi cho bên nào.</div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let fileName = "", fileText = "";
+
+const drop = $("drop"), fileInput = $("file");
+function setFile(f){
+  if(!f){ fileName=""; fileText=""; $("dropText").textContent="Kéo thả vào đây, hoặc bấm để chọn file"; return; }
+  const r = new FileReader();
+  r.onload = () => { fileName=f.name; fileText=r.result; $("dropText").innerHTML='<span class="fn">'+esc(f.name)+'</span> — bấm để đổi'; };
+  r.readAsText(f);
+}
+fileInput.addEventListener("change", e => setFile(e.target.files[0]));
+["dragenter","dragover"].forEach(ev => drop.addEventListener(ev, e => {e.preventDefault(); drop.classList.add("over");}));
+["dragleave","drop"].forEach(ev => drop.addEventListener(ev, e => {e.preventDefault(); drop.classList.remove("over");}));
+drop.addEventListener("drop", e => { if(e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); });
+
+let lastReport = "";
+
+function show(el){ ["status","results"].forEach(id => $(id).classList.remove("show")); if(el) $(el).classList.add("show"); }
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = $("url").value.trim();
+  if(!url && !fileText){ $("url").focus(); return; }
+  $("scan").disabled = true;
+  $("statusText").textContent = "Đang quét… có thể mất vài giây.";
+  $("statusText").className = "";
+  show("status");
+  try{
+    const res = await fetch("/api/scan", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({url, lockfileName:fileName, lockfileText:fileText, ports:$("ports").checked})
+    });
+    const data = await res.json().catch(() => null);
+    if(!res.ok || !data || !Array.isArray(data.checks)){
+      const msg = (data && data.error) ? data.error : ("mã lỗi " + res.status);
+      $("statusText").textContent = "Không chạy được lượt quét: " + msg;
+      $("statusText").className = "err";
+      $("scan").disabled = false;
+      return;
+    }
+    render(data, url);
+    $("sum").scrollIntoView({behavior:"smooth", block:"start"});
+  }catch(err){
+    $("statusText").textContent = "Không chạy được lượt quét: " + err.message;
+    $("statusText").className = "err";
+  }
+  $("scan").disabled = false;
+});
+
+const SEVCLASS = {0:"f0",1:"f1",2:"f2",3:"f3"};
+
+function render(data, url){
+  lastReport = data.report_text || "";
+  const findings = [];
+  const unknowns = [], cleans = [], skips = [];
+  for(const c of data.checks){
+    if(c.status === "done" && c.findings.length){
+      for(const f of c.findings) findings.push(f);
+    } else if(c.status === "unknown"){ unknowns.push(c); }
+    else if(c.status === "skipped"){ skips.push(c); }
+    else { cleans.push(c); }
+  }
+  findings.sort((a,b) => a.severity_rank - b.severity_rank);
+
+  // header identity
+  const now = new Date();
+  const ts = now.toLocaleString("vi-VN", {hour:"2-digit",minute:"2-digit",day:"2-digit",month:"2-digit",year:"numeric"});
+  $("ident").innerHTML = (url ? 'Mục tiêu: <span class="mono">'+esc(url)+'</span><br>' : '') + 'Lúc ' + esc(ts);
+  $("ident").classList.add("show");
+  $("headActions").classList.add("show");
+  $("copyTop").disabled = !lastReport;
+  $("downloadTop").disabled = !lastReport;
+
+  // summary pills
+  const nBad = findings.filter(f => f.severity_rank <= 1).length;
+  const nWarn = findings.filter(f => f.severity_rank >= 2).length;
+  const pills = [];
+  if(nBad) pills.push('<span class="pill bad">'+nBad+' vấn đề nặng</span>');
+  if(nWarn) pills.push('<span class="pill warn">'+nWarn+' nên sửa</span>');
+  if(unknowns.length) pills.push('<span class="pill unk">'+unknowns.length+' chưa kết luận được</span>');
+  pills.push('<span class="pill good">'+cleans.length+' trong ngưỡng an toàn</span>');
+  $("sum").innerHTML = pills.join("");
+
+  // table
+  let html = "";
+  if(findings.length || unknowns.length){
+    html += '<div class="caption">Cần xử lý</div><table><thead><tr><th>Hạng mục</th><th>Kết quả</th><th>Ngưỡng an toàn</th><th>Cờ</th></tr></thead><tbody>';
+    for(const f of findings){
+      html += '<tr><td class="cat">'+esc(f.title)+'</td>'
+        + '<td class="res">'+esc(f.evidence)+'<span class="sub"><b>Khai thác:</b> '+esc(f.exploit)+'</span></td>'
+        + '<td class="safe">'+esc(f.fix)+'</td>'
+        + '<td class="flagcell"><span class="flag '+(SEVCLASS[f.severity_rank]||"f3")+'">'+esc(f.severity)+'</span></td></tr>';
+    }
+    for(const c of unknowns){
+      html += '<tr><td class="cat">'+esc(c.name)+'</td>'
+        + '<td class="res" colspan="2">'+esc(c.reason)+'</td>'
+        + '<td class="flagcell"><span class="flag funk">CHƯA RÕ</span></td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  if(cleans.length){
+    html += '<div class="caption">Trong ngưỡng an toàn</div><table><tbody>';
+    for(const c of cleans){
+      html += '<tr class="clean"><td class="cat">'+esc(c.name)+'</td>'
+        + '<td class="res" colspan="2"></td>'
+        + '<td class="flagcell"><span class="flag fok">BÌNH THƯỜNG</span></td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  if(skips.length){
+    html += '<div class="caption">Bỏ qua</div><table><tbody>';
+    for(const c of skips){
+      html += '<tr class="clean"><td class="cat">'+esc(c.name)+'</td>'
+        + '<td class="res" colspan="2">'+esc(c.reason)+'</td>'
+        + '<td class="flagcell"><span class="flag fskip">BỎ QUA</span></td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  $("tbl").innerHTML = html;
+  show("results");
+}
+
+async function copyReport(){
+  if(!lastReport) return;
+  try{ await navigator.clipboard.writeText(lastReport); flash("Đã chép"); }
+  catch{ const t=document.createElement("textarea"); t.value=lastReport; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); flash("Đã chép"); }
+}
+function downloadReport(){
+  if(!lastReport) return;
+  const blob = new Blob([lastReport], {type:"text/markdown;charset=utf-8"});
+  const u = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = u;
+  a.download = "vulscan-report.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 0);
+}
+function flash(msg){ const b=$("copyTop"); const o=b.textContent; b.textContent=msg; setTimeout(()=>b.textContent=o, 1200); }
+$("copyTop").addEventListener("click", copyReport);
+$("downloadTop").addEventListener("click", downloadReport);
+
+// Kết quả mẫu để xem thử giao diện (dữ liệu demo, không phải lượt quét thật): /?demo=1
+const DEMO = {
+  ok:false, exit:1,
+  report_text:"1 nghiêm trọng, 2 cao, 1 thấp\n\n[NGHIÊM TRỌNG] next 14.1.0 có 37 lỗ hổng đã biết\n  ...\n(báo cáo mẫu)\n",
+  checks:[
+    {name:"CVE trong package-lock.json (4 thư viện)", status:"done", reason:"", findings:[
+      {severity:"NGHIÊM TRỌNG", severity_rank:0, title:"next 14.1.0 có 37 lỗ hổng đã biết", evidence:"package-lock.json ghi next 14.1.0", exploit:"CVE-2025-29927, khả năng bị khai thác 99%: vượt kiểm tra quyền, vào được chỗ cần đăng nhập", fix:"npm install next@15.5.29. Đổi bản chính 14 sang 15 nên cần test lại app"},
+      {severity:"CAO", severity_rank:1, title:"axios 1.6.0 có 32 lỗ hổng đã biết", evidence:"package-lock.json ghi axios 1.6.0", exploit:"CVE-2026-44496: gửi yêu cầu đặc biệt làm app treo", fix:"npm install axios@1.22.0"}
+    ]},
+    {name:"CORS", status:"done", reason:"", findings:[
+      {severity:"CAO", severity_rank:1, title:"CORS cho trang web lạ đọc dữ liệu bằng cookie của người dùng", evidence:"gửi Origin https://evil.example, app trả lại đúng Origin đó kèm Access-Control-Allow-Credentials: true", exploit:"người dùng đang đăng nhập mở trang của kẻ xấu, trang đó đọc được dữ liệu của họ", fix:"chỉ cho phép đúng tên miền frontend của bạn"}
+    ]},
+    {name:"header bảo mật", status:"done", reason:"", findings:[
+      {severity:"THẤP", severity_rank:3, title:"Thiếu header: HSTS, nosniff", evidence:"phản hồi không có hai header này", exploit:"lần đầu vào bằng http có thể bị chặn giữa đường", fix:"thêm Strict-Transport-Security và X-Content-Type-Options ở máy chủ"}
+    ]},
+    {name:"chứng chỉ HTTPS (còn 50 ngày)", status:"done", reason:"", findings:[]},
+    {name:"file lộ", status:"done", reason:"", findings:[]},
+    {name:"key trong JS (đã đọc trang chủ và 1 file)", status:"done", reason:"", findings:[]},
+    {name:"TLS cũ", status:"unknown", reason:"không mở được kết nối thử", findings:[]},
+    {name:"cổng database", status:"skipped", reason:"thêm --ports nếu bạn tự thuê máy chủ", findings:[]}
+  ]
+};
+
+// Mở sẵn một lượt quét qua đường dẫn: /?target=...&ports=1 — tiện để chia sẻ hoặc cho AI mở.
+const q = new URLSearchParams(location.search);
+if(q.get("target")){
+  $("url").value = q.get("target");
+  if(q.get("ports") === "1") $("ports").checked = true;
+  $("form").requestSubmit();
+} else if(q.get("demo")){
+  render(DEMO, "https://app-demo.example");
+}
+</script>
+</body>
+</html>
+"##

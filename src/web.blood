@@ -1,0 +1,80 @@
+namespace vulscan
+
+const WEB_CHECKS: [str; 4] = ["file lộ", "key trong JS", "header bảo mật", "CORS"]
+
+fn home_ask(t: Target, relaxed: bool) -> Ask {
+    let extra: Vec<str> = ["-L", "--max-redirs", "5", "--max-filesize", MAX_PAGE]
+    if relaxed { extra.push("-k") }
+    Ask { url: t.url.clone(), extra }
+}
+
+/// Bỏ kiểm tra chứng chỉ cho các yêu cầu sau, vì lỗi chứng chỉ đã được báo riêng.
+fn relax(asks: Vec<Ask>, on: bool) -> Vec<Ask> {
+    [Ask { url: a.url.clone(), extra: if on { with_k(a.extra) } else { a.extra.clone() } } for a in asks]
+}
+
+fn with_k(extra: Vec<str>) -> Vec<str> {
+    let out = extra.clone()
+    out.push("-k")
+    out
+}
+
+/// Vì sao không quét tiếp được trang này. `.None` là quét được.
+fn blocked(t: Target, page: Reply) -> Option<str> {
+    if page.problem() is .Some(why) { return .Some(why) }
+    let u = std.url.parse(page.url) catch { _ => return .Some("không đọc được địa chỉ cuối ${page.url}") }
+    if !same_site(u.host, t.host) { return .Some("app chuyển hướng sang ${u.host}. Nếu đó cũng là app của bạn thì quét thẳng ${u.origin()}") }
+    .None
+}
+
+/// Địa chỉ gốc sau khi app tự chuyển http sang https hoặc thêm www.
+fn final_base(t: Target, page: Reply) -> str {
+    try { "${std.url.parse(page.url)?.origin()}${std.url.parse(t.base)?.path}" } catch { _ => t.base.clone() }
+}
+
+pub fn scan_web(t: Target, ports: bool) -> Vec<Check> needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let out: Vec<Check> = []
+    let first = send([home_ask(t, false)])?[0].clone()
+    let relaxed = first.code == 60
+    let page = if relaxed { send([home_ask(t, true)])?[0].clone() } else { first.clone() }
+
+    if blocked(t, page) is .Some(why) {
+        for name in WEB_CHECKS { out.push(unknown(name, why)) }
+    } else {
+        let base = final_base(t, page)
+        let scripts = [Ask { url: u.clone(), extra: ["--max-filesize", MAX_PAGE] } for u in script_urls(page.url, t.host, page.body)]
+        let asks = leak_asks(base)
+        let leak_count = asks.len()
+        asks.append_cloned(cors_asks(page.url))
+        let cors_end = asks.len()
+        asks.append_cloned(scripts)
+        let replies = send(relax(asks, relaxed))?
+        out.push(judge_leaks(replies[..leak_count]))
+        out.push(judge_secrets(page, replies[cors_end..]))
+        out.push(judge_headers(page, page.url.starts_with("https://")))
+        out.push(judge_cors(replies[leak_count..cors_end]))
+    }
+
+    out.push(judge_cert(t, first, page, std.sys.Clock.wall()))
+    if page.url.starts_with("https://") && page.code == 0 {
+        out.push(check_old_tls(t.host, if t.https { t.port } else { 443 }))
+    }
+    out.push(if !ports {
+        skipped("cổng database", "thêm --ports nếu bạn tự thuê máy chủ")
+    } else if t.local {
+        skipped("cổng database", "database mở trên máy đang code là bình thường")
+    } else {
+        check_ports(t.host)
+    })
+    move out
+}
+
+priv fn page_at(url: str, status: u64) -> Reply { Reply.parse(0, "HTTP/1.1 $status X\r\n\r\n", "$status\n$url\n") }
+
+test "a redirect to another site stops the scan, www does not" {
+    let t = Target.parse("https://a.vn/app")?
+    assert blocked(t, page_at("https://login.other.com/", 200)) is .Some(why) && why.contains("login.other.com")
+    assert blocked(t, page_at("https://www.a.vn/app/", 200)) == .None
+    assert blocked(t, page_at("https://a.vn/app/", 503)) == .Some("app trả về mã 503")
+    assert final_base(t, page_at("https://www.a.vn/vi/", 200)) == "https://www.a.vn/app/"
+}
