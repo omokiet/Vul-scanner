@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -121,6 +122,98 @@ def expect(name, result, code, has=(), lacks=()):
     return not problems
 
 
+def raw_http(raw, timeout=10):
+    with socket.create_connection(("127.0.0.1", 8765), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(raw.encode("utf-8"))
+        chunks = []
+        while True:
+            part = sock.recv(65536)
+            if not part:
+                break
+            chunks.append(part)
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    head, _, body = text.partition("\r\n\r\n")
+    status = int(head.splitlines()[0].split()[1]) if head else 0
+    return status, body
+
+
+def post_scan(body, headers=None, host="127.0.0.1:8765"):
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    data = body.encode("utf-8")
+    lines = ["POST /api/scan HTTP/1.1"]
+    if host is not None:
+        lines.append(f"Host: {host}")
+    for k, v in hdrs.items():
+        lines.append(f"{k}: {v}")
+    lines.append(f"Content-Length: {len(data)}")
+    lines.append("Connection: close")
+    return raw_http("\r\n".join(lines) + "\r\n\r\n" + body)
+
+
+def check_server(exe, target_url):
+    env = {**os.environ, "VULSCAN_NO_BROWSER": "1"}
+    proc = subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    try:
+        for _ in range(50):
+            try:
+                with socket.create_connection(("127.0.0.1", 8765), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            print("HỎNG server không mở cổng 8765")
+            return False
+
+        cases = []
+
+        def check_http(name, got, want_code, has=(), lacks=()):
+            ok = got[0] == want_code and all(t in got[1] for t in has) and all(t not in got[1] for t in lacks)
+            print("đạt " if ok else "HỎNG", name, "" if ok else f"mã {got[0]} (cần {want_code}) body={got[1][:180]!r}")
+            cases.append(ok)
+
+        # Lỗi 5, 6, 7, 8 trên trang HTML.
+        check_http("trang web offline, có tải báo cáo, demo đúng", raw_http("GET / HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nConnection: close\r\n\r\n"), 200,
+                   ("Tải báo cáo", 'severity:"CAO"'), ("fonts.googleapis.com", "fonts.gstatic.com", "dò thư mục subdomain"))
+
+        # Lỗi 1: request hỏng hoặc rỗng phải trả 400.
+        for label, body in [("rỗng", ""), ("JSON hỏng", "{bad"), ("mảng JSON", "[]"), ("object rỗng", "{}"), ("sai kiểu", '{"url":123}')]:
+            check_http(f"API từ chối body {label}", post_scan(body), 400, ("error",), ("Không thấy lỗi nào",))
+
+        # Body cụt: đóng socket trước Content-Length.
+        with socket.create_connection(("127.0.0.1", 8765), timeout=5) as sock:
+            sock.sendall(b"POST /api/scan HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{\"url")
+            sock.shutdown(socket.SHUT_WR)
+            resp = sock.recv(4096)
+        ok_trunc = b"200 OK" not in resp and "Không thấy lỗi nào".encode() not in resp
+        print("đạt " if ok_trunc else "HỎNG", "API không chấp nhận body cụt")
+        cases.append(ok_trunc)
+
+        # Lỗi 3: chặn cross-origin / sai Content-Type / sai hoặc thiếu Host.
+        check_http("API chặn Origin lạ", post_scan('{"url":"http://127.0.0.1:1"}', {"Origin": "https://evil.example"}), 403)
+        check_http("API chặn Origin null", post_scan('{"url":"http://127.0.0.1:1"}', {"Origin": "null"}), 403)
+        check_http("API chặn Sec-Fetch-Site cross-site", post_scan('{"url":"http://127.0.0.1:1"}', {"Sec-Fetch-Site": "cross-site"}), 403)
+        check_http("API chặn Content-Type text/plain", post_scan('{"url":"http://127.0.0.1:1"}', {"Content-Type": "text/plain"}), 403)
+        check_http("API chặn Host lạ", post_scan('{"url":"http://127.0.0.1:1"}', host="evil.example"), 403)
+        check_http("API chặn thiếu Host", post_scan('{"url":"http://127.0.0.1:1"}', host=None), 403)
+        check_http("API nhận JSON cùng origin", post_scan(f'{{"url":"{target_url}"}}', {"Origin": "http://127.0.0.1:8765"}), 200, ('"ok":true',))
+
+        # Lỗi 2 & 4: kết nối im lặng không làm treo hoặc tắt server.
+        with socket.create_connection(("127.0.0.1", 8765), timeout=5):
+            got = raw_http("GET / HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nConnection: close\r\n\r\n", timeout=8)
+            check_http("server sống và không treo bởi kết nối im lặng", got, 200, ("Vulscan",))
+
+        return all(cases)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def main(exe):
     warnings.simplefilter("ignore", DeprecationWarning)
     url = "http://127.0.0.1:{}".format
@@ -144,6 +237,7 @@ def main(exe):
         expect("chứng chỉ tự ký", scan(exe, f"https://127.0.0.1:{new}"), 1, ["Chứng chỉ HTTPS không hợp lệ"], ["TLS 1.0"]),
         expect("máy chủ nhận TLS cũ", scan(exe, f"https://127.0.0.1:{old}"), 1, ["Máy chủ còn nhận TLS 1.0 hoặc 1.1"]),
         expect("dùng sai lệnh", scan(exe, "a.com", "b.com"), 3),
+        check_server(exe, url(good_port)),
     ]
     only_get = set(seen) == {"GET"}
     print("đạt " if only_get else "HỎNG", "chỉ gửi GET:", sorted(set(seen)))

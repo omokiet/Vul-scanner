@@ -7,21 +7,18 @@ pub const PAGE: str = r##"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vulscan — phiếu kết quả kiểm tra</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root{
-    --ink:#13233a; --ink-2:#2f4a6b; --mut:#5d6b7e; --faint:#8a97a8;
+    --ink:#13233a; --ink-2:#2f4a6b; --mut:#5d6b7e; --faint:#596575;
     --line:#e2e7ee; --line-2:#eef1f4; --paper:#ffffff; --bg:#e9edf2;
     --hi:#b3261e; --hi-bg:#fcecea; --md:#946106; --md-bg:#fdf4e3;
     --lo:#2f6f9e; --lo-bg:#eaf2f8; --ok:#1d6b3b; --ok-bg:#edf7f0;
     --unk:#7a5b00; --unk-bg:#fbf0d6; --accent:#13233a;
   }
   *{margin:0;box-sizing:border-box}
-  body{background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,sans-serif;line-height:1.5;
+  body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5;
     -webkit-font-smoothing:antialiased;padding:28px 20px;display:flex;justify-content:center}
-  .num,.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+  .num,.mono{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace}
   .sheet{width:100%;max-width:1040px;background:var(--paper);border:1px solid var(--line);
     border-top:6px solid var(--ink);box-shadow:0 1px 2px rgba(19,35,58,.06),0 12px 32px rgba(19,35,58,.07)}
   /* header strip */
@@ -32,8 +29,8 @@ pub const PAGE: str = r##"<!doctype html>
   .ident{margin-left:auto;text-align:right;font-size:12px;color:var(--mut);line-height:1.6;display:none}
   .ident.show{display:block}
   .ident .mono{color:var(--ink);overflow-wrap:anywhere}
-  #copyTop{display:none;margin-left:14px}
-  #copyTop.show{display:inline-flex}
+  #headActions{display:none;margin-left:14px;gap:8px;flex-wrap:wrap}
+  #headActions.show{display:inline-flex}
   /* buttons */
   .btn{font:inherit;font-weight:600;font-size:14px;border-radius:4px;border:1px solid var(--ink);
     background:var(--ink);color:#fff;padding:11px 18px;cursor:pointer;display:inline-flex;align-items:center;gap:8px;transition:.12s}
@@ -61,7 +58,7 @@ pub const PAGE: str = r##"<!doctype html>
   .results{display:none}
   .results.show{display:block}
   .sum{display:flex;gap:10px;flex-wrap:wrap;padding:18px 30px 4px}
-  .pill{font-family:"IBM Plex Mono",monospace;font-size:13px;padding:7px 13px;border-radius:4px;border:1px solid}
+  .pill{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace;font-size:13px;padding:7px 13px;border-radius:4px;border:1px solid}
   .pill.bad{color:var(--hi);border-color:#f0b4ae;background:var(--hi-bg)}
   .pill.warn{color:var(--md);border-color:#eccf92;background:var(--md-bg)}
   .pill.unk{color:var(--unk);border-color:#e6cf8f;background:var(--unk-bg)}
@@ -78,7 +75,7 @@ pub const PAGE: str = r##"<!doctype html>
   td.res .sub b{color:var(--ink-2);font-weight:600}
   td.safe{font-size:13.5px;color:var(--mut);width:26%}
   td.flagcell{width:140px;white-space:nowrap}
-  .flag{font-family:"IBM Plex Mono",monospace;font-weight:500;font-size:13px;padding:4px 10px;border-radius:4px;display:inline-block}
+  .flag{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace;font-weight:500;font-size:13px;padding:4px 10px;border-radius:4px;display:inline-block}
   .f0{background:var(--hi-bg);color:var(--hi)} .f1{background:var(--hi-bg);color:var(--hi)}
   .f2{background:var(--md-bg);color:var(--md)} .f3{background:var(--lo-bg);color:var(--lo)}
   .fok{background:var(--ok-bg);color:var(--ok)} .funk{background:var(--unk-bg);color:var(--unk)}
@@ -111,7 +108,10 @@ pub const PAGE: str = r##"<!doctype html>
     <div class="brand">Vul<b>scan</b></div>
     <div class="doc">Phiếu kết quả kiểm tra</div>
     <div class="ident" id="ident"></div>
-    <button class="btn" id="copyTop" type="button">Chép cho AI</button>
+    <div id="headActions">
+      <button class="btn ghost" id="downloadTop" type="button">Tải báo cáo</button>
+      <button class="btn" id="copyTop" type="button">Chép cho AI</button>
+    </div>
   </header>
 
   <form id="form">
@@ -180,7 +180,14 @@ $("form").addEventListener("submit", async (e) => {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({url, lockfileName:fileName, lockfileText:fileText, ports:$("ports").checked})
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if(!res.ok || !data || !Array.isArray(data.checks)){
+      const msg = (data && data.error) ? data.error : ("mã lỗi " + res.status);
+      $("statusText").textContent = "Không chạy được lượt quét: " + msg;
+      $("statusText").className = "err";
+      $("scan").disabled = false;
+      return;
+    }
     render(data, url);
     $("sum").scrollIntoView({behavior:"smooth", block:"start"});
   }catch(err){
@@ -210,7 +217,9 @@ function render(data, url){
   const ts = now.toLocaleString("vi-VN", {hour:"2-digit",minute:"2-digit",day:"2-digit",month:"2-digit",year:"numeric"});
   $("ident").innerHTML = (url ? 'Mục tiêu: <span class="mono">'+esc(url)+'</span><br>' : '') + 'Lúc ' + esc(ts);
   $("ident").classList.add("show");
-  $("copyTop").classList.add("show");
+  $("headActions").classList.add("show");
+  $("copyTop").disabled = !lastReport;
+  $("downloadTop").disabled = !lastReport;
 
   // summary pills
   const nBad = findings.filter(f => f.severity_rank <= 1).length;
@@ -262,23 +271,37 @@ function render(data, url){
 }
 
 async function copyReport(){
+  if(!lastReport) return;
   try{ await navigator.clipboard.writeText(lastReport); flash("Đã chép"); }
   catch{ const t=document.createElement("textarea"); t.value=lastReport; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); flash("Đã chép"); }
 }
+function downloadReport(){
+  if(!lastReport) return;
+  const blob = new Blob([lastReport], {type:"text/markdown;charset=utf-8"});
+  const u = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = u;
+  a.download = "vulscan-report.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 0);
+}
 function flash(msg){ const b=$("copyTop"); const o=b.textContent; b.textContent=msg; setTimeout(()=>b.textContent=o, 1200); }
 $("copyTop").addEventListener("click", copyReport);
+$("downloadTop").addEventListener("click", downloadReport);
 
 // Kết quả mẫu để xem thử giao diện (dữ liệu demo, không phải lượt quét thật): /?demo=1
 const DEMO = {
   ok:false, exit:1,
-  report_text:"2 nghiêm trọng, 1 cao, 1 thấp\n\n[NGHIÊM TRỌNG] next 14.1.0 có 37 lỗ hổng đã biết\n  ...\n(báo cáo mẫu)\n",
+  report_text:"1 nghiêm trọng, 2 cao, 1 thấp\n\n[NGHIÊM TRỌNG] next 14.1.0 có 37 lỗ hổng đã biết\n  ...\n(báo cáo mẫu)\n",
   checks:[
     {name:"CVE trong package-lock.json (4 thư viện)", status:"done", reason:"", findings:[
       {severity:"NGHIÊM TRỌNG", severity_rank:0, title:"next 14.1.0 có 37 lỗ hổng đã biết", evidence:"package-lock.json ghi next 14.1.0", exploit:"CVE-2025-29927, khả năng bị khai thác 99%: vượt kiểm tra quyền, vào được chỗ cần đăng nhập", fix:"npm install next@15.5.29. Đổi bản chính 14 sang 15 nên cần test lại app"},
       {severity:"CAO", severity_rank:1, title:"axios 1.6.0 có 32 lỗ hổng đã biết", evidence:"package-lock.json ghi axios 1.6.0", exploit:"CVE-2026-44496: gửi yêu cầu đặc biệt làm app treo", fix:"npm install axios@1.22.0"}
     ]},
     {name:"CORS", status:"done", reason:"", findings:[
-      {severity:"NGHIÊM TRỌNG", severity_rank:0, title:"CORS cho trang web lạ đọc dữ liệu bằng cookie của người dùng", evidence:"gửi Origin https://evil.example, app trả lại đúng Origin đó kèm Access-Control-Allow-Credentials: true", exploit:"người dùng đang đăng nhập mở trang của kẻ xấu, trang đó đọc được dữ liệu của họ", fix:"chỉ cho phép đúng tên miền frontend của bạn"}
+      {severity:"CAO", severity_rank:1, title:"CORS cho trang web lạ đọc dữ liệu bằng cookie của người dùng", evidence:"gửi Origin https://evil.example, app trả lại đúng Origin đó kèm Access-Control-Allow-Credentials: true", exploit:"người dùng đang đăng nhập mở trang của kẻ xấu, trang đó đọc được dữ liệu của họ", fix:"chỉ cho phép đúng tên miền frontend của bạn"}
     ]},
     {name:"header bảo mật", status:"done", reason:"", findings:[
       {severity:"THẤP", severity_rank:3, title:"Thiếu header: HSTS, nosniff", evidence:"phản hồi không có hai header này", exploit:"lần đầu vào bằng http có thể bị chặn giữa đường", fix:"thêm Strict-Transport-Security và X-Content-Type-Options ở máy chủ"}
@@ -286,8 +309,7 @@ const DEMO = {
     {name:"chứng chỉ HTTPS (còn 50 ngày)", status:"done", reason:"", findings:[]},
     {name:"file lộ", status:"done", reason:"", findings:[]},
     {name:"key trong JS (đã đọc trang chủ và 1 file)", status:"done", reason:"", findings:[]},
-    {name:"TLS cũ", status:"done", reason:"", findings:[]},
-    {name:"dò thư mục subdomain", status:"unknown", reason:"app không trả lời kịp. Mở app trên trình duyệt rồi quét lại", findings:[]},
+    {name:"TLS cũ", status:"unknown", reason:"không mở được kết nối thử", findings:[]},
     {name:"cổng database", status:"skipped", reason:"thêm --ports nếu bạn tự thuê máy chủ", findings:[]}
   ]
 };

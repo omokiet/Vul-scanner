@@ -1,95 +1,90 @@
-# Hệ Thống Quét Lỗ Hổng Cơ Bản (Python Vulnerability Scanner)
+# Vulscan
 
-## Tóm Tắt Dự Án (Overview)
+Công cụ tự quét lỗ hổng cho web app của mình — gồm giao diện web cục bộ và dòng lệnh trong một file `vulscan.exe` duy nhất: tìm lỗi và CVE, giải thích cách bị khai thác bằng tiếng Việt dễ hiểu, và đưa hướng sửa cụ thể.
 
-Đây là một hệ thống rà quét điểm yếu máy chủ đầu cuối được viết hoàn toàn bằng Python, tích hợp giao diện người dùng trực quan trên nền tảng **Streamlit**. Công cụ đóng vai trò như một trạm kiểm soát tự động hóa, giúp quản trị viên dò tìm nhanh các khe hở bảo mật phổ biến nhất trên hạ tầng mạng và ứng dụng Web.
+Viết bằng [Blood](https://github.com/anomalyco/blood) 0.0.26, chạy trên Windows 10/11 (cần `curl`, có sẵn từ Windows 10).
 
-Dự án nhấn mạnh vào tính ứng dụng cốt lõi, loại bỏ sự phức tạp thừa thãi nhưng vẫn tích hợp các thuật toán rà soát nâng cao (như xử lý luồng đa nhiệm và thuật toán chống ảo ảnh SPA).
+> Bản cũ (FastAPI + React) vẫn tạm giữ trong `backend/` và `frontend/` trên nhánh này để đối chiếu và sẽ được xóa trước khi phát hành.
 
-## Chức Năng Cốt Lõi (Core Features)
+## Cách dùng
 
-1. **Động Cơ Quét Mạng (Multi-threading Port Scanner):**
-   - Quét đa luồng tìm kiếm các cổng mở (TCP) bằng socket.
-   - Kết hợp nhận diện dịch vụ (Banner Grabbing) và liên kết tra cứu lỗ hổng trên NVD (CVE).
-2. **Kiểm Tra Chứng Chỉ Bảo Mật (SSL/TLS Scanner):**
-   - Xác thực trạng thái, ngày hết hạn và tính toàn vẹn của chứng chỉ SSL.
-   - Cảnh báo sử dụng giao thức yếu (SSLv2, SSLv3, TLSv1).
-3. **Kiểm tra Khoang Chứa HTTP (Security Headers Analyzer):**
-   - Đọc thẻ chính sách bảo mật cấu hình, cảnh báo các lỗ hổng thiếu HSTS, X-Frame-Options, XSS Protection.
-4. **Thám Thính Tài Nguyên Phân Cấp (Directory Fuzzing / Enumeration):**
-   - Quét nhanh các tệp và thư mục ẩn (backup, db.sql, .env, admin panel) bằng Wordlist.
-   - Tích hợp cơ chế phát hiện Catch-All Router (Soft 404 Detect) bằng so sánh kích thước tải trọng.
-5. **Dò Tên Miền Phụ (Subdomain Enumerator):**
-   - Thu thập thông tin tên miền phụ thụ động thông qua cơ sở dữ liệu Certificate Transparency (crt.sh).
+### Giao diện web cục bộ
 
-## Công Nghệ Phát Triển (Tech Stack)
+Chạy `vulscan.exe` không kèm đối số để mở giao diện tại `http://127.0.0.1:8765` (chạy hoàn toàn offline, chỉ nghe trên máy này). Đặt `VULSCAN_NO_BROWSER=1` nếu không muốn tự mở trình duyệt.
 
-- **Ngôn Ngữ:** ![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white) `3.10+`
-- **Thiết Kế Giao Diện UI:** ![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?style=flat-square&logo=Streamlit&logoColor=white) ![Pandas](https://img.shields.io/badge/Pandas-150458?style=flat-square&logo=pandas&logoColor=white)
-- **Core Logic:** `socket` (Kết nối cấp thấp), `requests` (Truy xuất HTTP), `urllib.parse` (Hỗ trợ phân tích cú pháp).
+1. Nhập địa chỉ app và/hoặc kéo thả `package-lock.json` hoặc `requirements.txt`.
+2. Bấm **Quét**.
+3. Dùng **Chép cho AI** để dán thẳng vào chat AI, hoặc **Tải báo cáo** để lưu `vulscan-report.md`.
 
-## Tổ Chức Thư Mục (Directory Structure)
+Hỗ trợ tham số URL:
+- `http://127.0.0.1:8765/?target=https://myapp.com` — tự chạy quét ngay (thêm `&ports=1` để quét thêm cổng database).
+- `http://127.0.0.1:8765/?demo=1` — hiển thị kết quả mẫu để xem thử giao diện.
+
+### Dòng lệnh (CLI)
 
 ```text
-Vul-scanner/
-├── docs/                             # Bách khoa toàn thư chứa tài liệu nghiên cứu chuyên môn sâu
-├── scanner/                          # Thư mục mã nguồn Động Cơ Quét Mạch
-│   ├── port_scanner.py               # Thuật toán đa luồng dò Socket
-│   ├── banner_scanner.py             # Trích xuất phiên bản Dịch Vụ và CVE Lookup
-│   ├── ssl_scanner.py                # Phân tích trạng thái chứng chỉ SSL/TLS
-│   ├── web_scanner.py                # Thuật toán HTTP Request / Baseline Fuzzing / Header Checks
-│   └── subdomain_scanner.py          # Quét OSINT qua Certificate Transparency
-├── main.py                           # Application File (Trái tim giao diện Streamlit)
-├── docker-compose.yml                # Cấu hình container Docker
-├── Dockerfile                        # File cấu hình build Image
-├── requirements.txt                  # Gói phần mềm tiền đề Python
-└── README.md                         # Tài liệu giới thiệu
+vulscan https://myapp.com                      quét app đã deploy
+vulscan localhost:3000                         quét app đang chạy trên máy
+vulscan package-lock.json                      tra CVE của thư viện
+vulscan https://myapp.com package-lock.json    làm cả hai
+vulscan --ports https://myapp.com              xem thêm cổng database có mở không
 ```
 
-## Hướng Dẫn Kích Hoạt (How To Run)
+Ví dụ kết quả:
 
-Dự án hỗ trợ 2 phương pháp khởi chạy: sử dụng Docker (khuyên dùng) hoặc chạy trực tiếp bằng Python (Môi trường ảo).
+```text
+[NGHIÊM TRỌNG] next 14.1.0 có 37 lỗ hổng đã biết
+  Bằng chứng: package-lock.json ghi next 14.1.0
+  Khai thác: CVE-2025-29927, khả năng bị khai thác 99% (đáng lo nhất trong 37 lỗ hổng): vượt kiểm tra quyền, vào được chỗ cần đăng nhập
+  Cách sửa: npm install next@15.5.29. Đổi bản chính 14 sang 15 nên cần test lại app
+```
 
-### Phương Pháp 1: Chạy bằng Docker (Khuyên Dùng)
+| Mã thoát | Nghĩa |
+|---|---|
+| 0 | Không thấy lỗi |
+| 1 | Có lỗi |
+| 2 | Không thấy lỗi, nhưng có mục chưa kết luận được |
+| 3 | Dùng sai lệnh hoặc máy thiếu `curl` |
 
-Đây là cách triển khai nhanh gọn nhất dành cho những hệ thống cần đảm bảo tính thống nhất về môi trường. Bạn cần cài đặt sẵn Docker và Docker Compose.
+## Dùng cùng AI
 
-1.  **Dùng lệnh Docker Compose để tự động xây dựng và vận hành:**
-    ```bash
-    docker-compose up -d --build
-    ```
-2.  Vào trình duyệt và truy cập `http://localhost:8501`.
-3.  **(Tùy Chọn) Quản lý hệ thống container:**
-    - Xem tiến trình Logs: `docker-compose logs -f`
-    - Tắt và dọn dẹp hệ thống: `docker-compose down`
+Thêm vào `CLAUDE.md` hoặc `AGENTS.md` của dự án cần quét:
 
-### Phương Pháp 2: Chạy bằng Native Python (Môi trường ảo)
+```text
+Trước khi rà bảo mật, chạy: vulscan http://localhost:3000 package-lock.json
+Chỉ đọc phần mã liên quan tới các lỗi nó báo. Không tự rà lại CVE, header, CORS hay TLS.
+```
 
-Để công cụ hoạt động ổn định và không can thiệp vào Python máy chủ nền, vui lòng sử dụng Virtual Environment:
+## Kiểm tra những gì
 
-1.  **Khởi tạo và kích hoạt môi trường `.venv`:**
+- **File lộ:** `.env`, `.git`, bản sao lưu database, `phpinfo.php`. Chỉ báo khi nội dung đúng là file đó (không báo nhầm trên SPA trả 200 mọi đường dẫn).
+- **Key lộ trong JS phía trình duyệt:** AWS, OpenAI, Anthropic, Google, Stripe, GitHub, Slack, Supabase, private key. Giá trị key luôn bị che trong báo cáo.
+- **Header bảo mật, CORS và TLS:** thiếu header bảo mật, CORS phản chiếu origin kèm cookie, chứng chỉ HTTPS hết hạn/tự ký, máy chủ còn nhận TLS 1.0/1.1.
+- **CVE thư viện:** đọc `package-lock.json` (v2/v3, npm 7+) và `requirements.txt` (ghim `==`), tra [OSV](https://osv.dev) và [EPSS](https://www.first.org/epss/) để gợi ý phiên bản nâng cấp sạch.
+- **Cổng database (`--ports`):** MySQL (3306), PostgreSQL (5432), Redis (6379), MongoDB (27017), Elasticsearch (9200), Docker API (2375).
 
-    ```bash
-    # Dành cho Windows (PowerShell/CMD)
-    python -m venv .venv
-    .\.venv\Scripts\Activate.ps1
+Mọi trường hợp lỗi mạng, timeout, chặn 403 hoặc chuyển hướng sang trang khác đều báo **Chưa kết luận được** kèm lý do — không bao giờ gọi là an toàn.
 
-    # Dành cho macOS/Linux (Bash/Zsh)
-    python3 -m venv .venv
-    source .venv/bin/activate
-    ```
+**Giới hạn hiện tại:**
+- Không tìm lỗi logic (ví dụ user A xem dữ liệu user B) — vẫn cần người hoặc AI đọc mã.
+- Với app chia nhỏ mã (lazy load), chỉ đọc các file JS mà trang gọi trực tiếp.
+- Chưa đọc trực tiếp `yarn.lock` và `pnpm-lock.yaml` (công cụ sẽ báo lệnh tạo `package-lock.json` tạm để quét).
 
-2.  **Cài đặt các gói thư viện bảo mật và hiển thị bắt buộc:**
-    ```bash
-    pip install -r requirements.txt
-    ```
-3.  **Bật hệ thống máy trạm UI cục bộ:**
-    ```bash
-    streamlit run main.py
-    ```
-4.  Giao diện Terminal trở thành trạm điều hành (Stream Logs). Truy cập Dashboard qua địa chỉ `http://localhost:8501`.
+## An toàn và riêng tư
 
-## Tuyên Bố Pháp Lý Hệ Thống (Ethics & Legal)
+- Chỉ gửi yêu cầu `GET` và mở kết nối TCP/TLS để kiểm tra; không sửa dữ liệu trên app.
+- Chỉ gửi tên + phiên bản thư viện tới `osv.dev` và mã CVE tới `first.org`. Không gửi địa chỉ hay nội dung app ra ngoài.
+- Server web chỉ nghe ở `127.0.0.1:8765` và chặn yêu cầu từ origin/host lạ.
+- **Chỉ quét app của bạn hoặc app bạn được phép quét.** Quét hệ thống người khác khi chưa được phép có thể vi phạm pháp luật.
 
-Phần mềm phục vụ mục đích Đào tạo nhận thức An toàn Thông tin và Kiểm định nội bộ. Áp dụng mã trinh sát lên một hệ thống bất kỳ khi **CHƯA ĐƯỢC CHỦ SỞ HỮU ỦY QUYỀN** lập thời cấu thành hình sự Tội Phạm Tấn Công Mạng theo Pháp Luật.
-Vui lòng sử dụng máy chủ nội mạng `127.0.0.1` hoặc scan test web `scanme.nmap.org` để kiểm thử một cách hợp pháp.
+## Phát triển
+
+Yêu cầu: Blood 0.0.26 (khóa đúng bản 0.0.26), LLVM/Clang, Visual Studio Build Tools (kèm Windows SDK), Python 3 (cho e2e).
+
+```text
+blood check                               kiểm tra toàn bộ mã
+blood test                                chạy unit test, không cần mạng
+blood build -o vulscan.exe                biên dịch
+python tests/e2e.py vulscan.exe           chạy e2e với các app giả trên máy
+python tests/e2e.py --demo                bật app đầy lỗi ở http://localhost:3000 để thử tay
+```
